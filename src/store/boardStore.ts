@@ -1,0 +1,719 @@
+import { create } from 'zustand';
+import { MOCK_AUTH_STATE, createInitialMockSnapshot } from '../lib/mockData';
+import * as api from '../lib/tauri';
+import type {
+  AuthState,
+  BoardFilter,
+  BoardSnapshot,
+  CardDisplayMode,
+  CreateIssueInput,
+  DeviceCodePrompt,
+  Issue,
+  IssueComment,
+  IssueDetail,
+  IssuePatch,
+  SyncConfig,
+  SyncReport,
+  ToastItem,
+} from '../lib/types';
+
+export type ActiveView = 'workspace' | 'showcase';
+
+const DEFAULT_FILTER: BoardFilter = {
+  search: '',
+  quickView: 'board',
+  repoIds: [],
+  labels: [],
+  assignee: null,
+  showHiddenRepos: false,
+};
+
+function getInitialActiveView(): ActiveView {
+  if (typeof window === 'undefined') return 'workspace';
+  const params = new URLSearchParams(window.location.search);
+  return params.get('mode') === 'showcase' ? 'showcase' : 'workspace';
+}
+
+let listenersAttached = false;
+let toastSeq = 0;
+
+export interface BoardStoreState {
+  snapshot: BoardSnapshot;
+  auth: AuthState;
+  filter: BoardFilter;
+  cardDisplayMode: CardDisplayMode;
+  activeView: ActiveView;
+  selectedIssueId: string | null;
+  selectedIssueDetail: IssueDetail | null;
+  isCreateModalOpen: boolean;
+  createModalDefaultColumnId: string | null;
+  isSettingsModalOpen: boolean;
+  isCommandPaletteOpen: boolean;
+  collapsedRepos: Record<string, boolean>;
+  toasts: ToastItem[];
+  isLoadingDetail: boolean;
+  isDemoMode: boolean;
+  deviceCodePrompt: DeviceCodePrompt | null;
+
+  init: () => Promise<void>;
+  refreshSnapshot: () => Promise<void>;
+  setFilter: (patch: Partial<BoardFilter>) => Promise<void>;
+  toggleRepoFilter: (repoId: string) => Promise<void>;
+  toggleRepoHidden: (repoId: string) => Promise<void>;
+  toggleRepoCardCollapsed: (key: string) => void;
+  setCardDisplayMode: (mode: CardDisplayMode) => void;
+  setActiveView: (view: ActiveView) => void;
+  selectIssue: (issueId: string | null) => Promise<void>;
+  moveIssue: (issueId: string, targetColumnId: string) => Promise<void>;
+  pinIssue: (issueId: string) => Promise<void>;
+  unpinIssue: (issueId: string) => Promise<void>;
+  createIssue: (input: CreateIssueInput) => Promise<Issue | null>;
+  updateIssue: (issueId: string, patch: IssuePatch) => Promise<Issue | null>;
+  addComment: (issueId: string, body: string) => Promise<IssueComment | null>;
+  triggerSync: () => Promise<SyncReport | null>;
+  updateSyncConfig: (config: SyncConfig) => Promise<void>;
+  importGhCliAuth: () => Promise<AuthState | null>;
+  setPatAuth: (token: string) => Promise<AuthState | null>;
+  startDeviceFlowAuth: () => Promise<DeviceCodePrompt | null>;
+  logoutAuth: () => Promise<void>;
+  openCreateModal: (columnId?: string | null) => void;
+  closeCreateModal: () => void;
+  openSettingsModal: () => void;
+  closeSettingsModal: () => void;
+  openCommandPalette: () => void;
+  closeCommandPalette: () => void;
+  pushToast: (toast: Omit<ToastItem, 'id'> & { id?: string }) => string;
+  dismissToast: (id: string) => void;
+}
+
+export const useBoardStore = create<BoardStoreState>((set, get) => ({
+  snapshot: createInitialMockSnapshot(),
+  auth: api.isTauriRuntime()
+    ? { authenticated: false, method: 'none', username: null, avatarUrl: null, scopes: [] }
+    : { ...MOCK_AUTH_STATE },
+  filter: { ...DEFAULT_FILTER },
+  cardDisplayMode: 'grouped',
+  activeView: getInitialActiveView(),
+  selectedIssueId: null,
+  selectedIssueDetail: null,
+  isCreateModalOpen: false,
+  createModalDefaultColumnId: null,
+  isSettingsModalOpen: false,
+  isCommandPaletteOpen: false,
+  collapsedRepos: {},
+  toasts: [],
+  isLoadingDetail: false,
+  isDemoMode: !api.isTauriRuntime(),
+  deviceCodePrompt: null,
+
+  init: async () => {
+    if (!listenersAttached) {
+      listenersAttached = true;
+      void api.onSyncStatus((status) => {
+        set((state) => ({
+          snapshot: {
+            ...state.snapshot,
+            syncStatus: status,
+          },
+        }));
+      });
+      void api.onBoardUpdated(() => {
+        void get().refreshSnapshot();
+      });
+      void api.onOutboxFailed((evt) => {
+        get().pushToast({
+          kind: 'error',
+          title: `Sync failed (${evt.actionType})`,
+          message: evt.rolledBack
+            ? `${evt.error}. Local change was rolled back.`
+            : evt.error,
+          retryLabel: 'Sync now',
+          onRetry: () => {
+            void get().triggerSync();
+          },
+        });
+        void get().refreshSnapshot();
+      });
+    }
+
+    try {
+      const [auth, snapshot] = await Promise.all([
+        api.authStatus(),
+        api.getBoardSnapshot(get().filter),
+      ]);
+      set({ auth, snapshot });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to load workspace snapshot';
+      get().pushToast({
+        kind: 'error',
+        title: 'Workspace load failed',
+        message,
+      });
+    }
+  },
+
+  refreshSnapshot: async () => {
+    try {
+      const snapshot = await api.getBoardSnapshot(get().filter);
+      set({ snapshot });
+      if (get().deviceCodePrompt !== null || snapshot.currentUser !== get().auth.username) {
+        const auth = await api.authStatus();
+        set((state) => ({
+          auth,
+          deviceCodePrompt: auth.authenticated ? null : state.deviceCodePrompt,
+        }));
+      }
+      const selectedId = get().selectedIssueId;
+      if (selectedId) {
+        const updatedIssue = snapshot.issues.find((i) => i.id === selectedId);
+        const currentDetail = get().selectedIssueDetail;
+        if (updatedIssue && currentDetail && currentDetail.issue.id === selectedId) {
+          set({
+            selectedIssueDetail: {
+              ...currentDetail,
+              issue: updatedIssue,
+            },
+          });
+        }
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to refresh board';
+      get().pushToast({
+        kind: 'error',
+        title: 'Refresh failed',
+        message,
+      });
+    }
+  },
+
+  setFilter: async (patch) => {
+    const nextFilter: BoardFilter = {
+      ...get().filter,
+      ...patch,
+    };
+    set({ filter: nextFilter });
+    try {
+      const snapshot = await api.getBoardSnapshot(nextFilter);
+      set({ snapshot });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to apply filter';
+      get().pushToast({ kind: 'error', title: 'Filter error', message });
+    }
+  },
+
+  toggleRepoFilter: async (repoId) => {
+    const current = get().filter.repoIds;
+    const exists = current.includes(repoId);
+    const nextRepoIds = exists
+      ? current.filter((id) => id !== repoId)
+      : [...current, repoId];
+    await get().setFilter({ repoIds: nextRepoIds });
+  },
+
+  toggleRepoHidden: async (repoId) => {
+    const { snapshot } = get();
+    const target = snapshot.repositories.find((r) => r.id === repoId);
+    if (!target) return;
+    const nextHidden = !target.isHidden;
+
+    // Optimistic local repository visibility update
+    const nextRepos = snapshot.repositories.map((r) =>
+      r.id === repoId ? { ...r, isHidden: nextHidden } : r,
+    );
+    const baseTracked =
+      snapshot.syncConfig.trackedRepoIds.length > 0
+        ? snapshot.syncConfig.trackedRepoIds
+        : snapshot.repositories.filter((r) => !r.isHidden).map((r) => r.id);
+    const nextTracked = nextHidden
+      ? baseTracked.filter((id) => id !== repoId)
+      : Array.from(new Set([...baseTracked, repoId]));
+
+    set({
+      snapshot: {
+        ...snapshot,
+        repositories: nextRepos,
+        syncConfig: {
+          ...snapshot.syncConfig,
+          trackedRepoIds: nextTracked,
+        },
+      },
+    });
+
+    if (!api.isTauriRuntime()) {
+      api.setMockRepoHidden(repoId, nextHidden);
+    }
+
+    try {
+      await api.setSyncConfig({
+        ...snapshot.syncConfig,
+        trackedRepoIds: nextTracked,
+      });
+      await get().refreshSnapshot();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to update repository visibility';
+      get().pushToast({ kind: 'error', title: 'Repository update failed', message });
+      await get().refreshSnapshot();
+    }
+  },
+
+  toggleRepoCardCollapsed: (key) => {
+    set((state) => ({
+      collapsedRepos: {
+        ...state.collapsedRepos,
+        [key]: !state.collapsedRepos[key],
+      },
+    }));
+  },
+
+  setCardDisplayMode: (mode) => {
+    set({ cardDisplayMode: mode });
+  },
+
+  setActiveView: (view) => {
+    set({ activeView: view });
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (view === 'showcase') {
+        url.searchParams.set('mode', 'showcase');
+      } else {
+        url.searchParams.delete('mode');
+      }
+      window.history.replaceState({}, '', url.toString());
+    }
+  },
+
+  selectIssue: async (issueId) => {
+    if (!issueId) {
+      set({ selectedIssueId: null, selectedIssueDetail: null, isLoadingDetail: false });
+      return;
+    }
+
+    const existing = get().snapshot.issues.find((i) => i.id === issueId) ?? null;
+    set({
+      selectedIssueId: issueId,
+      isLoadingDetail: true,
+      selectedIssueDetail: existing
+        ? {
+            issue: existing,
+            comments:
+              get().selectedIssueDetail?.issue.id === issueId
+                ? get().selectedIssueDetail?.comments ?? []
+                : [],
+          }
+        : null,
+    });
+
+    try {
+      const detail = await api.getIssueDetail(issueId);
+      if (get().selectedIssueId === issueId) {
+        set({ selectedIssueDetail: detail, isLoadingDetail: false });
+      }
+    } catch (err) {
+      if (get().selectedIssueId === issueId) {
+        set({ isLoadingDetail: false });
+      }
+      const message = err instanceof Error ? err.message : 'Unable to load issue details';
+      get().pushToast({ kind: 'error', title: 'Issue load failed', message });
+    }
+  },
+
+  moveIssue: async (issueId, targetColumnId) => {
+    const prevSnapshot = get().snapshot;
+    const targetIssue = prevSnapshot.issues.find((i) => i.id === issueId);
+    if (!targetIssue || targetIssue.columnId === targetColumnId) return;
+
+    const targetCol = prevSnapshot.columns.find((c) => c.id === targetColumnId);
+    const nowIso = new Date().toISOString();
+
+    const optimisticIssues = prevSnapshot.issues.map((issue) => {
+      if (issue.id !== issueId) return issue;
+      const filteredLabels = issue.labels.filter((l) => !l.name.startsWith('status:'));
+      const nextLabels =
+        targetCol?.mappedLabel && prevSnapshot.syncConfig.mode !== 'projects_v2'
+          ? [...filteredLabels, { name: targetCol.mappedLabel, color: '3b4252' }]
+          : filteredLabels;
+      return {
+        ...issue,
+        columnId: targetColumnId,
+        labels: nextLabels,
+        updatedAt: nowIso,
+      };
+    });
+
+    const prevDetail = get().selectedIssueDetail;
+    const optimisticIssue = optimisticIssues.find((i) => i.id === issueId);
+
+    set({
+      snapshot: {
+        ...prevSnapshot,
+        issues: optimisticIssues,
+      },
+      selectedIssueDetail:
+        prevDetail && prevDetail.issue.id === issueId && optimisticIssue
+          ? { ...prevDetail, issue: optimisticIssue }
+          : prevDetail,
+    });
+
+    try {
+      await api.moveIssueColumn(issueId, targetColumnId);
+    } catch (err) {
+      set({ snapshot: prevSnapshot, selectedIssueDetail: prevDetail });
+      const message = err instanceof Error ? err.message : 'GitHub rejected status move';
+      get().pushToast({
+        kind: 'error',
+        title: `Could not move #${targetIssue.number}`,
+        message,
+        retryLabel: 'Retry',
+        onRetry: () => {
+          void get().moveIssue(issueId, targetColumnId);
+        },
+      });
+    }
+  },
+
+  pinIssue: async (issueId) => {
+    const prevSnapshot = get().snapshot;
+    if (prevSnapshot.pinnedIssueIds.includes(issueId)) return;
+
+    const nextPinned = [...prevSnapshot.pinnedIssueIds, issueId];
+    const nextIssues = prevSnapshot.issues.map((i) =>
+      i.id === issueId ? { ...i, isPinned: true } : i,
+    );
+    const prevDetail = get().selectedIssueDetail;
+
+    set({
+      snapshot: {
+        ...prevSnapshot,
+        pinnedIssueIds: nextPinned,
+        issues: nextIssues,
+      },
+      selectedIssueDetail:
+        prevDetail && prevDetail.issue.id === issueId
+          ? { ...prevDetail, issue: { ...prevDetail.issue, isPinned: true } }
+          : prevDetail,
+    });
+
+    try {
+      await api.pinIssue(issueId);
+    } catch (err) {
+      set({ snapshot: prevSnapshot, selectedIssueDetail: prevDetail });
+      const message = err instanceof Error ? err.message : 'Unable to pin issue';
+      get().pushToast({ kind: 'error', title: 'Pin failed', message });
+    }
+  },
+
+  unpinIssue: async (issueId) => {
+    const prevSnapshot = get().snapshot;
+    if (!prevSnapshot.pinnedIssueIds.includes(issueId)) return;
+
+    const nextPinned = prevSnapshot.pinnedIssueIds.filter((id) => id !== issueId);
+    const nextIssues = prevSnapshot.issues.map((i) =>
+      i.id === issueId ? { ...i, isPinned: false } : i,
+    );
+    const prevDetail = get().selectedIssueDetail;
+
+    set({
+      snapshot: {
+        ...prevSnapshot,
+        pinnedIssueIds: nextPinned,
+        issues: nextIssues,
+      },
+      selectedIssueDetail:
+        prevDetail && prevDetail.issue.id === issueId
+          ? { ...prevDetail, issue: { ...prevDetail.issue, isPinned: false } }
+          : prevDetail,
+    });
+
+    try {
+      await api.unpinIssue(issueId);
+    } catch (err) {
+      set({ snapshot: prevSnapshot, selectedIssueDetail: prevDetail });
+      const message = err instanceof Error ? err.message : 'Unable to unpin issue';
+      get().pushToast({ kind: 'error', title: 'Unpin failed', message });
+    }
+  },
+
+  createIssue: async (input) => {
+    try {
+      const created = await api.createIssue(input);
+      await get().refreshSnapshot();
+      set({ isCreateModalOpen: false, createModalDefaultColumnId: null });
+      get().pushToast({
+        kind: 'success',
+        title: `Created #${created.number}`,
+        message: `${created.repoFullName}: ${created.title}`,
+      });
+      return created;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to create issue';
+      get().pushToast({ kind: 'error', title: 'Issue creation failed', message });
+      return null;
+    }
+  },
+
+  updateIssue: async (issueId, patch) => {
+    const prevSnapshot = get().snapshot;
+    const prevDetail = get().selectedIssueDetail;
+    const nowIso = new Date().toISOString();
+
+    const optimisticIssues = prevSnapshot.issues.map((issue) => {
+      if (issue.id !== issueId) return issue;
+      return {
+        ...issue,
+        title: patch.title !== undefined ? patch.title : issue.title,
+        body: patch.body !== undefined ? patch.body : issue.body,
+        state: patch.state !== undefined ? patch.state : issue.state,
+        columnId: patch.columnId !== undefined ? patch.columnId : issue.columnId,
+        labels:
+          patch.labels !== undefined
+            ? patch.labels.map((name) => {
+                const existing = issue.labels.find((l) => l.name === name);
+                return existing ?? { name, color: '1d76db' };
+              })
+            : issue.labels,
+        assignees:
+          patch.assignees !== undefined
+            ? patch.assignees.map((login) => ({ login }))
+            : issue.assignees,
+        updatedAt: nowIso,
+      };
+    });
+
+    const optimisticTarget = optimisticIssues.find((i) => i.id === issueId);
+
+    set({
+      snapshot: { ...prevSnapshot, issues: optimisticIssues },
+      selectedIssueDetail:
+        prevDetail && prevDetail.issue.id === issueId && optimisticTarget
+          ? { ...prevDetail, issue: optimisticTarget }
+          : prevDetail,
+    });
+
+    try {
+      const updated = await api.updateIssue(issueId, patch);
+      await get().refreshSnapshot();
+      if (get().selectedIssueId === issueId) {
+        const currentDetail = get().selectedIssueDetail;
+        set({
+          selectedIssueDetail: currentDetail
+            ? { ...currentDetail, issue: updated }
+            : { issue: updated, comments: [] },
+        });
+      }
+      return updated;
+    } catch (err) {
+      set({ snapshot: prevSnapshot, selectedIssueDetail: prevDetail });
+      const message = err instanceof Error ? err.message : 'Unable to save issue changes';
+      get().pushToast({ kind: 'error', title: 'Update failed', message });
+      return null;
+    }
+  },
+
+  addComment: async (issueId, body) => {
+    const trimmed = body.trim();
+    if (!trimmed) return null;
+    try {
+      const comment = await api.addIssueComment(issueId, trimmed);
+      const currentDetail = get().selectedIssueDetail;
+      if (currentDetail && currentDetail.issue.id === issueId) {
+        set({
+          selectedIssueDetail: {
+            ...currentDetail,
+            comments: [...currentDetail.comments, comment],
+          },
+        });
+      }
+      return comment;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to post comment';
+      get().pushToast({ kind: 'error', title: 'Comment failed', message });
+      return null;
+    }
+  },
+
+  triggerSync: async () => {
+    set((state) => ({
+      snapshot: {
+        ...state.snapshot,
+        syncStatus: {
+          ...state.snapshot.syncStatus,
+          state: 'syncing',
+          message: 'Syncing with GitHub',
+        },
+      },
+    }));
+    try {
+      const report = await api.triggerManualSync();
+      await get().refreshSnapshot();
+      return report;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Manual sync failed';
+      set((state) => ({
+        snapshot: {
+          ...state.snapshot,
+          syncStatus: {
+            ...state.snapshot.syncStatus,
+            state: 'error',
+            message,
+          },
+        },
+      }));
+      get().pushToast({ kind: 'error', title: 'Sync error', message });
+      return null;
+    }
+  },
+
+  updateSyncConfig: async (config) => {
+    const prevSnapshot = get().snapshot;
+    set({
+      snapshot: {
+        ...prevSnapshot,
+        syncConfig: config,
+        projects: prevSnapshot.projects.map((p) => ({
+          ...p,
+          isActive: p.id === config.activeProjectId,
+        })),
+      },
+    });
+    try {
+      await api.setSyncConfig(config);
+      await get().refreshSnapshot();
+      get().pushToast({
+        kind: 'success',
+        title: 'Sync settings saved',
+        message: `Mode set to ${
+          config.mode === 'projects_v2'
+            ? 'Projects v2'
+            : config.mode === 'labels'
+              ? 'Labels'
+              : 'Hybrid'
+        }`,
+      });
+    } catch (err) {
+      set({ snapshot: prevSnapshot });
+      const message = err instanceof Error ? err.message : 'Unable to save sync config';
+      get().pushToast({ kind: 'error', title: 'Settings error', message });
+    }
+  },
+
+  importGhCliAuth: async () => {
+    try {
+      const auth = await api.authImportGhCli();
+      set({ auth, deviceCodePrompt: null });
+      await get().refreshSnapshot();
+      get().pushToast({
+        kind: 'success',
+        title: 'Imported GitHub CLI token',
+        message: auth.username ? `Signed in as @${auth.username}` : undefined,
+      });
+      return auth;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to read gh auth token';
+      get().pushToast({ kind: 'error', title: 'GitHub CLI import failed', message });
+      return null;
+    }
+  },
+
+  setPatAuth: async (token) => {
+    try {
+      const auth = await api.authSetPat(token);
+      set({ auth, deviceCodePrompt: null });
+      await get().refreshSnapshot();
+      get().pushToast({
+        kind: 'success',
+        title: 'Personal Access Token saved',
+        message: auth.username ? `Signed in as @${auth.username}` : undefined,
+      });
+      return auth;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Invalid token';
+      get().pushToast({ kind: 'error', title: 'Token validation failed', message });
+      return null;
+    }
+  },
+
+  startDeviceFlowAuth: async () => {
+    try {
+      const prompt = await api.authStartDeviceFlow();
+      set({ deviceCodePrompt: prompt });
+      get().pushToast({
+        kind: 'info',
+        title: `Enter code ${prompt.userCode}`,
+        message: `Authorize at ${prompt.verificationUri}`,
+      });
+      return prompt;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to start device flow';
+      get().pushToast({ kind: 'error', title: 'Device login failed', message });
+      return null;
+    }
+  },
+
+  logoutAuth: async () => {
+    try {
+      await api.authLogout();
+      set({
+        auth: {
+          authenticated: false,
+          method: 'none',
+          username: null,
+          avatarUrl: null,
+          scopes: [],
+        },
+        deviceCodePrompt: null,
+      });
+      await get().refreshSnapshot();
+      get().pushToast({ kind: 'info', title: 'Signed out' });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to clear credentials';
+      get().pushToast({ kind: 'error', title: 'Sign out failed', message });
+    }
+  },
+
+  openCreateModal: (columnId = null) => {
+    set({
+      isCreateModalOpen: true,
+      createModalDefaultColumnId: columnId ?? null,
+    });
+  },
+
+  closeCreateModal: () => {
+    set({ isCreateModalOpen: false, createModalDefaultColumnId: null });
+  },
+
+  openSettingsModal: () => {
+    set({ isSettingsModalOpen: true });
+  },
+
+  closeSettingsModal: () => {
+    set({ isSettingsModalOpen: false });
+  },
+
+  openCommandPalette: () => {
+    set({ isCommandPaletteOpen: true });
+  },
+
+  closeCommandPalette: () => {
+    set({ isCommandPaletteOpen: false });
+  },
+
+  pushToast: (toast) => {
+    const id = toast.id ?? `toast-${++toastSeq}-${Date.now()}`;
+    const item: ToastItem = { ...toast, id };
+    set((state) => ({
+      toasts: [...state.toasts.slice(-4), item],
+    }));
+    if (toast.kind !== 'error' && typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        get().dismissToast(id);
+      }, 4500);
+    }
+    return id;
+  },
+
+  dismissToast: (id) => {
+    set((state) => ({
+      toasts: state.toasts.filter((t) => t.id !== id),
+    }));
+  },
+}));

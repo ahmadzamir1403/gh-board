@@ -1,0 +1,224 @@
+use chrono::Utc;
+use tauri::{AppHandle, Emitter, State};
+use tracing::warn;
+use uuid::Uuid;
+
+use crate::auth;
+use crate::db::{outbox, queries};
+use crate::error::{AppError, AppResult};
+use crate::models::{
+    AddCommentPayload, CreateIssueInput, CreateIssuePayload, Issue, IssueComment, IssueDetail,
+    IssuePatch, MoveStatusPayload,
+};
+use crate::AppState;
+
+#[tauri::command]
+pub async fn get_issue_detail(
+    state: State<'_, AppState>,
+    issue_id: String,
+) -> AppResult<IssueDetail> {
+    let mut detail = state
+        .db
+        .with_conn(|conn| queries::get_issue_detail(conn, &issue_id))?;
+
+    // Lazily enrich comments, sub-issues, and linked PRs from GitHub when authenticated.
+    if detail.issue.number > 0 {
+        if let Ok(Some(token)) = auth::get_token() {
+            let full_name = detail.issue.repo_full_name.clone();
+            let number = detail.issue.number;
+
+            if let Ok(remote_comments) = state
+                .github
+                .fetch_issue_comments(&token, &full_name, number)
+                .await
+            {
+                let _ = state.db.with_conn(|conn| {
+                    queries::upsert_issue_comments(conn, &issue_id, &remote_comments)
+                });
+                detail.comments = remote_comments;
+            }
+
+            if let Some((owner, repo_name)) = full_name.split_once('/') {
+                match state
+                    .github
+                    .fetch_issue_relations(&token, owner, repo_name, number)
+                    .await
+                {
+                    Ok((sub_issues, linked_prs)) => {
+                        if !sub_issues.is_empty() {
+                            detail.issue.sub_issues = sub_issues;
+                        }
+                        if !linked_prs.is_empty() {
+                            detail.issue.linked_prs = linked_prs;
+                            let _ = state
+                                .db
+                                .with_conn(|conn| queries::upsert_issue(conn, &detail.issue));
+                        }
+                    }
+                    Err(err) => {
+                        warn!("Lazy issue relation enrichment skipped for {full_name}#{number}: {err}");
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(detail)
+}
+
+#[tauri::command]
+pub async fn move_issue_column(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    issue_id: String,
+    target_column_id: String,
+) -> AppResult<()> {
+    state.db.with_conn(|conn| {
+        let previous_column_id = queries::move_issue_column(conn, &issue_id, &target_column_id)?;
+        outbox::enqueue(
+            conn,
+            outbox::ACTION_MOVE_STATUS,
+            &MoveStatusPayload {
+                issue_id: issue_id.clone(),
+                previous_column_id,
+                target_column_id: target_column_id.clone(),
+            },
+        )?;
+        Ok(())
+    })?;
+
+    state.sync.nudge();
+    let _ = app.emit("board:updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn pin_issue(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    issue_id: String,
+) -> AppResult<()> {
+    state
+        .db
+        .with_conn(|conn| queries::pin_issue(conn, &issue_id))?;
+    let _ = app.emit("board:updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn unpin_issue(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    issue_id: String,
+) -> AppResult<()> {
+    state
+        .db
+        .with_conn(|conn| queries::unpin_issue(conn, &issue_id))?;
+    let _ = app.emit("board:updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn create_issue(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: CreateIssueInput,
+) -> AppResult<Issue> {
+    let author = auth::auth_status(&state.db, &state.github)
+        .await
+        .ok()
+        .and_then(|a| a.username);
+
+    let created = state.db.with_conn(|conn| {
+        let local_issue = queries::create_issue_local(conn, &input, author.as_deref())?;
+        outbox::enqueue(
+            conn,
+            outbox::ACTION_CREATE_ISSUE,
+            &CreateIssuePayload {
+                local_issue_id: local_issue.id.clone(),
+                repo_id: local_issue.repo_id.clone(),
+                repo_full_name: local_issue.repo_full_name.clone(),
+                title: local_issue.title.clone(),
+                body: local_issue.body.clone(),
+                column_id: local_issue.column_id.clone(),
+                labels: input.labels.clone(),
+                assignees: input.assignees.clone(),
+            },
+        )?;
+        Ok(local_issue)
+    })?;
+
+    state.sync.nudge();
+    let _ = app.emit("board:updated", ());
+    Ok(created)
+}
+
+#[tauri::command]
+pub async fn update_issue(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    issue_id: String,
+    patch: IssuePatch,
+) -> AppResult<Issue> {
+    let updated = state.db.with_conn(|conn| {
+        let (issue, rollback_payload) = queries::update_issue_local(conn, &issue_id, &patch)?;
+        outbox::enqueue(conn, outbox::ACTION_UPDATE_ISSUE, &rollback_payload)?;
+        Ok(issue)
+    })?;
+
+    state.sync.nudge();
+    let _ = app.emit("board:updated", ());
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn add_issue_comment(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    issue_id: String,
+    body: String,
+) -> AppResult<IssueComment> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(
+            "Comment body cannot be empty".to_string(),
+        ));
+    }
+
+    let auth_state = auth::auth_status(&state.db, &state.github)
+        .await
+        .unwrap_or_default();
+
+    let now = Utc::now().to_rfc3339();
+    let optimistic_comment = IssueComment {
+        id: format!("local-comment-{}", Uuid::new_v4()),
+        author_login: auth_state
+            .username
+            .unwrap_or_else(|| "local-user".to_string()),
+        author_avatar_url: auth_state.avatar_url,
+        body: trimmed.to_string(),
+        created_at: now.clone(),
+        updated_at: now,
+    };
+
+    state.db.with_conn(|conn| {
+        let issue = queries::get_issue_by_id(conn, &issue_id)?;
+        queries::insert_issue_comment(conn, &issue_id, &optimistic_comment)?;
+        outbox::enqueue(
+            conn,
+            outbox::ACTION_ADD_COMMENT,
+            &AddCommentPayload {
+                local_comment_id: Some(optimistic_comment.id.clone()),
+                issue_id: issue.id,
+                repo_full_name: issue.repo_full_name,
+                issue_number: issue.number,
+                body: trimmed.to_string(),
+            },
+        )?;
+        Ok(())
+    })?;
+
+    state.sync.nudge();
+    let _ = app.emit("board:updated", ());
+    Ok(optimistic_comment)
+}
