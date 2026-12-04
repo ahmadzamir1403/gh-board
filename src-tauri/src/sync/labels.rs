@@ -153,7 +153,9 @@ impl StatusBackend for LabelsBackend {
                     synced_repos += 1;
                 }
                 Ok(ConditionalResponse::Modified { data, etag }) => {
+                    let mut open_issue_ids = Vec::with_capacity(data.len());
                     for rest_issue in data {
+                        open_issue_ids.push(rest_issue.node_id.clone());
                         let domain_labels: Vec<IssueLabel> = rest_issue
                             .labels
                             .iter()
@@ -168,6 +170,7 @@ impl StatusBackend for LabelsBackend {
                     }
 
                     self.db.with_conn(|conn| {
+                        queries::mark_missing_open_issues_closed(conn, &repo.id, &open_issue_ids)?;
                         queries::update_repository_sync_meta(
                             conn,
                             &repo.id,

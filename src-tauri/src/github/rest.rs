@@ -299,7 +299,8 @@ impl GitHubClient {
         Ok(repos)
     }
 
-    /// Fetches issues for `owner/repo` using conditional `ETag` (`If-None-Match`).
+    /// Fetches all open issues for `owner/repo` using conditional `ETag` (`If-None-Match`)
+    /// on page 1 and paginating subsequent pages when 100 items are returned.
     /// Pull requests are filtered out automatically.
     pub async fn fetch_repo_issues(
         &self,
@@ -307,17 +308,46 @@ impl GitHubClient {
         full_name: &str,
         etag: Option<&str>,
     ) -> AppResult<ConditionalResponse<Vec<RestIssue>>> {
-        let url = format!("{GITHUB_API_BASE}/repos/{full_name}/issues?state=all&per_page=100");
+        const MAX_ISSUE_PAGES: usize = 10;
+        let first_url = format!(
+            "{GITHUB_API_BASE}/repos/{full_name}/issues?state=open&per_page=100&page=1"
+        );
         match self
-            .get_conditional_json::<Vec<RestIssue>>(token, &url, etag)
+            .get_conditional_json::<Vec<RestIssue>>(token, &first_url, etag)
             .await?
         {
             ConditionalResponse::NotModified => Ok(ConditionalResponse::NotModified),
             ConditionalResponse::Modified { data, etag } => {
-                let only_issues = data
+                let mut raw_len = data.len();
+                let mut only_issues: Vec<RestIssue> = data
                     .into_iter()
                     .filter(|item| item.pull_request.is_none())
                     .collect();
+
+                let mut page = 2usize;
+                while raw_len == 100 && page <= MAX_ISSUE_PAGES {
+                    let next_url = format!(
+                        "{GITHUB_API_BASE}/repos/{full_name}/issues?state=open&per_page=100&page={page}"
+                    );
+                    match self
+                        .get_conditional_json::<Vec<RestIssue>>(token, &next_url, None)
+                        .await?
+                    {
+                        ConditionalResponse::Modified {
+                            data: next_data, ..
+                        } => {
+                            raw_len = next_data.len();
+                            only_issues.extend(
+                                next_data
+                                    .into_iter()
+                                    .filter(|item| item.pull_request.is_none()),
+                            );
+                            page += 1;
+                        }
+                        ConditionalResponse::NotModified => break,
+                    }
+                }
+
                 Ok(ConditionalResponse::Modified {
                     data: only_issues,
                     etag,

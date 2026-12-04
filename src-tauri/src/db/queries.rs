@@ -202,6 +202,33 @@ pub fn list_repositories(conn: &Connection, include_hidden: bool) -> AppResult<V
     Ok(out)
 }
 
+pub fn mark_missing_open_issues_closed(
+    conn: &Connection,
+    repo_id: &str,
+    open_issue_ids: &[String],
+) -> AppResult<usize> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM issues WHERE repo_id = ?1 AND state = 'OPEN' AND id NOT LIKE 'local-%'",
+    )?;
+    let existing_ids: Vec<String> = stmt
+        .query_map([repo_id], |row| row.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let open_set: std::collections::HashSet<&str> =
+        open_issue_ids.iter().map(String::as_str).collect();
+
+    let mut closed_count = 0usize;
+    for id in existing_ids {
+        if !open_set.contains(id.as_str()) {
+            closed_count += conn.execute(
+                "UPDATE issues SET state = 'CLOSED' WHERE id = ?1",
+                [&id],
+            )?;
+        }
+    }
+    Ok(closed_count)
+}
+
 // ---------------------------------------------------------------------------
 // Projects v2 & Columns
 // ---------------------------------------------------------------------------
