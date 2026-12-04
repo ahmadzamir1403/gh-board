@@ -1,4 +1,14 @@
 import { create } from 'zustand';
+import {
+  type AppearanceSettings,
+  type ThemeId,
+  clampAppearance,
+  clearCustomBackgroundBlob,
+  loadAppearanceSettings,
+  loadCustomBackgroundUrl,
+  saveAppearanceSettings,
+  saveCustomBackgroundBlob,
+} from '../lib/appearance';
 import { MOCK_AUTH_STATE, createInitialMockSnapshot } from '../lib/mockData';
 import * as api from '../lib/tauri';
 import type {
@@ -65,10 +75,16 @@ export interface BoardStoreState {
   isRefreshingCatalog: boolean;
   isDemoMode: boolean;
   deviceCodePrompt: DeviceCodePrompt | null;
+  appearance: AppearanceSettings;
+  customBackgroundUrl: string | null;
 
   init: () => Promise<void>;
   refreshSnapshot: () => Promise<void>;
   refreshRemoteCatalog: () => Promise<void>;
+  setTheme: (theme: ThemeId) => void;
+  updateAppearance: (patch: Partial<AppearanceSettings>) => void;
+  importCustomBackground: (file: File) => Promise<void>;
+  removeCustomBackground: () => Promise<void>;
   setFilter: (patch: Partial<BoardFilter>) => Promise<void>;
   toggleRepoFilter: (repoId: string) => Promise<void>;
   toggleRepoHidden: (repoId: string) => Promise<void>;
@@ -118,6 +134,8 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   isRefreshingCatalog: false,
   isDemoMode: !api.isTauriRuntime(),
   deviceCodePrompt: null,
+  appearance: loadAppearanceSettings(),
+  customBackgroundUrl: null,
 
   init: async () => {
     if (!listenersAttached) {
@@ -150,11 +168,29 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     }
 
     try {
-      const [auth, snapshot] = await Promise.all([
+      const [auth, snapshot, savedBgUrl] = await Promise.all([
         api.authStatus(),
         api.getBoardSnapshot(get().filter),
+        loadCustomBackgroundUrl(),
       ]);
-      set({ auth, snapshot });
+      const prevBgUrl = get().customBackgroundUrl;
+      if (prevBgUrl && prevBgUrl !== savedBgUrl) {
+        URL.revokeObjectURL(prevBgUrl);
+      }
+      const currentAppearance = loadAppearanceSettings();
+      const nextAppearance: AppearanceSettings =
+        currentAppearance.backgroundPreset === 'custom' && !savedBgUrl
+          ? { ...currentAppearance, backgroundPreset: 'none', customBackgroundName: null }
+          : currentAppearance;
+      if (nextAppearance !== currentAppearance) {
+        saveAppearanceSettings(nextAppearance);
+      }
+      set({
+        auth,
+        snapshot,
+        appearance: nextAppearance,
+        customBackgroundUrl: savedBgUrl,
+      });
       if (auth.authenticated && snapshot.repositories.length === 0) {
         void get().refreshRemoteCatalog();
       }
@@ -224,6 +260,98 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       });
     } finally {
       set({ isRefreshingCatalog: false });
+    }
+  },
+
+  setTheme: (theme) => {
+    const current = get().appearance;
+    let nextPreset = current.backgroundPreset;
+    if (current.backgroundPreset !== 'custom') {
+      if (theme === 'cyberpunk' && (current.backgroundPreset === 'none' || current.backgroundPreset === 'nature')) {
+        nextPreset = 'cyberpunk';
+      } else if (theme === 'nature' && (current.backgroundPreset === 'none' || current.backgroundPreset === 'cyberpunk')) {
+        nextPreset = 'nature';
+      } else if (theme === 'obsidian' && (current.backgroundPreset === 'cyberpunk' || current.backgroundPreset === 'nature')) {
+        nextPreset = 'none';
+      }
+    }
+    const next = clampAppearance({ theme, backgroundPreset: nextPreset }, current);
+    saveAppearanceSettings(next);
+    set({ appearance: next });
+  },
+
+  updateAppearance: (patch) => {
+    const current = get().appearance;
+    const next = clampAppearance(patch, current);
+    saveAppearanceSettings(next);
+    set({ appearance: next });
+  },
+
+  importCustomBackground: async (file) => {
+    try {
+      const nextUrl = await saveCustomBackgroundBlob(file);
+      const prevUrl = get().customBackgroundUrl;
+      if (prevUrl && prevUrl !== nextUrl) {
+        URL.revokeObjectURL(prevUrl);
+      }
+      const next = clampAppearance(
+        {
+          backgroundPreset: 'custom',
+          customBackgroundName: file.name,
+        },
+        get().appearance,
+      );
+      saveAppearanceSettings(next);
+      set({
+        customBackgroundUrl: nextUrl,
+        appearance: next,
+      });
+      get().pushToast({
+        kind: 'success',
+        title: 'Background imported',
+        message: file.name,
+      });
+    } catch (err) {
+      const message = extractErrorMessage(err, 'Unable to import background image');
+      get().pushToast({
+        kind: 'error',
+        title: 'Background import failed',
+        message,
+      });
+    }
+  },
+
+  removeCustomBackground: async () => {
+    try {
+      await clearCustomBackgroundBlob();
+      const prevUrl = get().customBackgroundUrl;
+      if (prevUrl) {
+        URL.revokeObjectURL(prevUrl);
+      }
+      const current = get().appearance;
+      const next = clampAppearance(
+        {
+          backgroundPreset: current.backgroundPreset === 'custom' ? 'none' : current.backgroundPreset,
+          customBackgroundName: null,
+        },
+        current,
+      );
+      saveAppearanceSettings(next);
+      set({
+        customBackgroundUrl: null,
+        appearance: next,
+      });
+      get().pushToast({
+        kind: 'info',
+        title: 'Custom background removed',
+      });
+    } catch (err) {
+      const message = extractErrorMessage(err, 'Unable to remove custom background');
+      get().pushToast({
+        kind: 'error',
+        title: 'Background removal failed',
+        message,
+      });
     }
   },
 

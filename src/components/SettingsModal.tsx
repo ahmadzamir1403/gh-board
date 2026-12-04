@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import {
   Check,
   Copy,
   ExternalLink,
+  Image as ImageIcon,
   KeyRound,
   Loader2,
   LogOut,
@@ -10,11 +11,36 @@ import {
   Search,
   ShieldCheck,
   Terminal,
+  Trash2,
+  Upload,
   X,
 } from 'lucide-react';
+import type { BackgroundPreset, ThemeId } from '../lib/appearance';
 import { openExternalUrl } from '../lib/tauri';
 import type { Repository, SyncConfig, SyncMode } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
+
+const THEME_OPTIONS: Array<{
+  id: ThemeId;
+  label: string;
+  swatch: string;
+  ground: string;
+}> = [
+  { id: 'obsidian', label: 'Obsidian', swatch: '#3b82f6', ground: '#0b0d10' },
+  { id: 'cyberpunk', label: 'Cyberpunk', swatch: '#06d6f0', ground: '#070812' },
+  { id: 'nature', label: 'Nature', swatch: '#34d399', ground: '#09120e' },
+];
+
+const BACKGROUND_TILES: Array<{
+  id: BackgroundPreset;
+  label: string;
+  previewUrl?: string;
+}> = [
+  { id: 'none', label: 'None' },
+  { id: 'cyberpunk', label: 'Cyberpunk', previewUrl: '/backgrounds/cyberpunk.png' },
+  { id: 'nature', label: 'Nature', previewUrl: '/backgrounds/nature.png' },
+  { id: 'custom', label: 'Custom' },
+];
 
 const SYNC_MODE_OPTIONS: Array<{
   id: SyncMode;
@@ -67,10 +93,16 @@ export function SettingsModal() {
   const isDemoMode = useBoardStore((s) => s.isDemoMode);
   const deviceCodePrompt = useBoardStore((s) => s.deviceCodePrompt);
   const isRefreshingCatalog = useBoardStore((s) => s.isRefreshingCatalog);
+  const appearance = useBoardStore((s) => s.appearance);
+  const customBackgroundUrl = useBoardStore((s) => s.customBackgroundUrl);
 
   const closeSettingsModal = useBoardStore((s) => s.closeSettingsModal);
   const updateSyncConfig = useBoardStore((s) => s.updateSyncConfig);
   const refreshRemoteCatalog = useBoardStore((s) => s.refreshRemoteCatalog);
+  const setTheme = useBoardStore((s) => s.setTheme);
+  const updateAppearance = useBoardStore((s) => s.updateAppearance);
+  const importCustomBackground = useBoardStore((s) => s.importCustomBackground);
+  const removeCustomBackground = useBoardStore((s) => s.removeCustomBackground);
   const importGhCliAuth = useBoardStore((s) => s.importGhCliAuth);
   const setPatAuth = useBoardStore((s) => s.setPatAuth);
   const startDeviceFlowAuth = useBoardStore((s) => s.startDeviceFlowAuth);
@@ -82,6 +114,9 @@ export function SettingsModal() {
   const [authBusy, setAuthBusy] = useState<'gh_cli' | 'pat' | 'device' | 'logout' | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [isImportingBg, setIsImportingBg] = useState(false);
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -227,6 +262,34 @@ export function SettingsModal() {
     closeSettingsModal();
   };
 
+  const handleImportImageFile = async (file: File | null) => {
+    if (!file || isImportingBg) return;
+    setIsImportingBg(true);
+    await importCustomBackground(file);
+    setIsImportingBg(false);
+  };
+
+  const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0] ?? null;
+    event.target.value = '';
+    void handleImportImageFile(file);
+  };
+
+  const handleBackgroundDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDraggingImage(false);
+    const file = event.dataTransfer.files?.[0] ?? null;
+    void handleImportImageFile(file);
+  };
+
+  const handleSelectBackgroundTile = (preset: BackgroundPreset) => {
+    if (preset === 'custom' && !customBackgroundUrl) {
+      fileInputRef.current?.click();
+      return;
+    }
+    updateAppearance({ backgroundPreset: preset });
+  };
+
   return (
     <div
       role="dialog"
@@ -236,7 +299,7 @@ export function SettingsModal() {
       onClick={closeSettingsModal}
     >
       <div
-        className="flex max-h-[88vh] w-full max-w-[640px] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] shadow-2xl"
+        className="workspace-glass flex max-h-[88vh] w-full max-w-[640px] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
@@ -415,7 +478,244 @@ export function SettingsModal() {
             </form>
           </section>
 
-          {/* Section 2: Sync Mode & Schedule */}
+          {/* Section 2: Appearance & Background */}
+          <section
+            aria-label="Appearance and background"
+            className="space-y-3.5 border-t border-[var(--border-subtle)] pt-5"
+          >
+            <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">
+              Appearance & background
+            </h3>
+
+            {/* Theme Segmented Control */}
+            <div className="space-y-1.5">
+              <span className="block font-medium text-[var(--text-secondary)]">Theme</span>
+              <div
+                role="radiogroup"
+                aria-label="Color theme"
+                className="grid grid-cols-3 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5"
+              >
+                {THEME_OPTIONS.map((option) => {
+                  const isSelected = appearance.theme === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      onClick={() => setTheme(option.id)}
+                      className={[
+                        'inline-flex h-8 items-center justify-center gap-2 rounded px-3 text-[13px] ui-transition-colors',
+                        isSelected
+                          ? 'bg-[var(--bg-surface-active)] font-medium text-[var(--text-primary)]'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]',
+                      ].join(' ')}
+                    >
+                      <span
+                        className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-white/20"
+                        style={{ backgroundColor: option.ground }}
+                        aria-hidden="true"
+                      >
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ backgroundColor: option.swatch }}
+                        />
+                      </span>
+                      <span>{option.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Workspace Background Picker */}
+            <div className="space-y-2">
+              <span className="block font-medium text-[var(--text-secondary)]">
+                Workspace background
+              </span>
+
+              <div
+                role="radiogroup"
+                aria-label="Workspace background preset"
+                className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+              >
+                {BACKGROUND_TILES.map((tile) => {
+                  const isSelected = appearance.backgroundPreset === tile.id;
+                  const bgImageUrl =
+                    tile.id === 'custom' ? customBackgroundUrl : (tile.previewUrl ?? null);
+
+                  return (
+                    <button
+                      key={tile.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      onClick={() => handleSelectBackgroundTile(tile.id)}
+                      className={[
+                        'group overflow-hidden rounded-md border text-left ui-transition-colors',
+                        isSelected
+                          ? 'border-[var(--accent)] bg-[var(--accent-subtle)]'
+                          : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]',
+                      ].join(' ')}
+                    >
+                      <div
+                        className="relative flex h-14 w-full items-center justify-center bg-[var(--bg-canvas)] bg-cover bg-center"
+                        style={
+                          bgImageUrl
+                            ? { backgroundImage: `url("${bgImageUrl}")` }
+                            : undefined
+                        }
+                      >
+                        {tile.id === 'none' && (
+                          <span className="text-[13px] text-[var(--text-muted)]">Solid</span>
+                        )}
+                        {tile.id === 'custom' && !customBackgroundUrl && (
+                          <Upload className="h-4 w-4 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] ui-transition-colors" />
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] px-2.5 py-1.5 text-[13px]">
+                        <span
+                          className={
+                            isSelected
+                              ? 'font-medium text-[var(--text-primary)]'
+                              : 'text-[var(--text-secondary)]'
+                          }
+                        >
+                          {tile.label}
+                        </span>
+                        {isSelected && (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent-hover)]" />
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Custom Image Dropzone & Import Controls */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDraggingImage(true);
+                }}
+                onDragLeave={() => setIsDraggingImage(false)}
+                onDrop={handleBackgroundDrop}
+                className={[
+                  'flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-dashed px-3 py-2.5 ui-transition-colors',
+                  isDraggingImage
+                    ? 'border-[var(--accent)] bg-[var(--accent-subtle)]'
+                    : 'border-[var(--border-default)] bg-[var(--bg-surface)]',
+                ].join(' ')}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  onChange={handleFileInputChange}
+                  className="hidden"
+                  aria-label="Import custom background image"
+                />
+
+                <div className="flex min-w-0 flex-1 items-center gap-2 text-[13px]">
+                  <ImageIcon className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                  <span className="truncate text-[var(--text-secondary)]">
+                    {isDraggingImage
+                      ? 'Drop image to set as workspace background'
+                      : customBackgroundUrl && appearance.customBackgroundName
+                        ? appearance.customBackgroundName
+                        : 'Drop an image here or import PNG, JPG, WebP, or GIF'}
+                  </span>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isImportingBg}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] px-2.5 text-[13px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-50 ui-transition-colors"
+                  >
+                    {isImportingBg ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    )}
+                    <span>Import image</span>
+                  </button>
+
+                  {customBackgroundUrl && (
+                    <button
+                      type="button"
+                      onClick={() => void removeCustomBackground()}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] px-2 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] ui-transition-colors"
+                      title="Remove custom background image"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Remove</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Backdrop Dim & Blur Sliders (shown when a background image is active) */}
+            {appearance.backgroundPreset !== 'none' && (
+              <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[13px]">
+                    <label
+                      htmlFor="settings-bg-dim"
+                      className="font-medium text-[var(--text-secondary)]"
+                    >
+                      Backdrop dim
+                    </label>
+                    <span className="tabular-nums text-[var(--text-muted)]">
+                      {appearance.backgroundDim}%
+                    </span>
+                  </div>
+                  <input
+                    id="settings-bg-dim"
+                    type="range"
+                    min={30}
+                    max={90}
+                    step={1}
+                    value={appearance.backgroundDim}
+                    onChange={(e) =>
+                      updateAppearance({ backgroundDim: Number(e.target.value) })
+                    }
+                    className="w-full cursor-pointer accent-[var(--accent)]"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[13px]">
+                    <label
+                      htmlFor="settings-bg-blur"
+                      className="font-medium text-[var(--text-secondary)]"
+                    >
+                      Backdrop blur
+                    </label>
+                    <span className="tabular-nums text-[var(--text-muted)]">
+                      {appearance.backgroundBlur}px
+                    </span>
+                  </div>
+                  <input
+                    id="settings-bg-blur"
+                    type="range"
+                    min={0}
+                    max={20}
+                    step={1}
+                    value={appearance.backgroundBlur}
+                    onChange={(e) =>
+                      updateAppearance({ backgroundBlur: Number(e.target.value) })
+                    }
+                    className="w-full cursor-pointer accent-[var(--accent)]"
+                  />
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Section 3: Sync Mode & Schedule */}
           <section
             aria-label="Sync mode configuration"
             className="space-y-3 border-t border-[var(--border-subtle)] pt-5"

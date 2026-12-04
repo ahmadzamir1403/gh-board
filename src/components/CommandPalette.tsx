@@ -6,6 +6,7 @@ import {
   Layers,
   LayoutGrid,
   LayoutList,
+  Palette,
   Play,
   Plus,
   RefreshCw,
@@ -39,11 +40,13 @@ export function CommandPalette() {
   const snapshot = useBoardStore((s) => s.snapshot);
   const filter = useBoardStore((s) => s.filter);
   const cardDisplayMode = useBoardStore((s) => s.cardDisplayMode);
+  const appearance = useBoardStore((s) => s.appearance);
 
   const closeCommandPalette = useBoardStore((s) => s.closeCommandPalette);
   const openCreateModal = useBoardStore((s) => s.openCreateModal);
   const openSettingsModal = useBoardStore((s) => s.openSettingsModal);
   const setCardDisplayMode = useBoardStore((s) => s.setCardDisplayMode);
+  const setTheme = useBoardStore((s) => s.setTheme);
   const setActiveView = useBoardStore((s) => s.setActiveView);
   const setFilter = useBoardStore((s) => s.setFilter);
   const toggleRepoFilter = useBoardStore((s) => s.toggleRepoFilter);
@@ -122,11 +125,47 @@ export function CommandPalette() {
         section: 'Actions',
         label: 'Open workspace settings',
         meta: 'Auth and sync',
-        keywords: 'settings auth token pat device flow sync mode project',
+        keywords: 'settings auth token pat device flow sync mode project background',
         icon: Settings,
         onSelect: () => {
           closeCommandPalette();
           openSettingsModal();
+        },
+      },
+      {
+        id: 'action-theme-obsidian',
+        section: 'Actions',
+        label: 'Theme: Obsidian',
+        meta: appearance.theme === 'obsidian' ? 'Active' : 'Dark workspace',
+        keywords: 'theme obsidian dark default color palette appearance',
+        icon: Palette,
+        onSelect: () => {
+          setTheme('obsidian');
+          closeCommandPalette();
+        },
+      },
+      {
+        id: 'action-theme-cyberpunk',
+        section: 'Actions',
+        label: 'Theme: Cyberpunk',
+        meta: appearance.theme === 'cyberpunk' ? 'Active' : 'Neon cyan',
+        keywords: 'theme cyberpunk neon cyan wallpaper color palette appearance',
+        icon: Palette,
+        onSelect: () => {
+          setTheme('cyberpunk');
+          closeCommandPalette();
+        },
+      },
+      {
+        id: 'action-theme-nature',
+        section: 'Actions',
+        label: 'Theme: Nature',
+        meta: appearance.theme === 'nature' ? 'Active' : 'Forest emerald',
+        keywords: 'theme nature forest emerald green wallpaper color palette appearance',
+        icon: Palette,
+        onSelect: () => {
+          setTheme('nature');
+          closeCommandPalette();
         },
       },
     ];
@@ -194,10 +233,12 @@ export function CommandPalette() {
     filter.quickView,
     filter.repoIds,
     cardDisplayMode,
+    appearance.theme,
     closeCommandPalette,
     openCreateModal,
     openSettingsModal,
     setCardDisplayMode,
+    setTheme,
     setActiveView,
     setFilter,
     toggleRepoFilter,
@@ -282,7 +323,7 @@ export function CommandPalette() {
       onKeyDown={handleKeyDown}
     >
       <div
-        className="flex max-h-[70vh] w-full max-w-[600px] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] shadow-2xl"
+        className="workspace-glass flex max-h-[70vh] w-full max-w-[600px] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Search Input */}

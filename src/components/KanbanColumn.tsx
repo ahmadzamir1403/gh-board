@@ -62,7 +62,7 @@ export function KanbanColumn({ column, issues, cardDisplayMode }: KanbanColumnPr
       ref={setNodeRef}
       aria-label={`${column.name} column`}
       className={[
-        'flex h-full w-[356px] shrink-0 flex-col rounded-lg border ui-transition-colors',
+        'workspace-glass flex h-full w-[356px] shrink-0 flex-col rounded-lg border ui-transition-colors',
         isOver
           ? 'border-[var(--accent-border)] bg-[var(--accent-subtle)]'
           : 'border-[var(--border-subtle)] bg-[var(--bg-sidebar)]',

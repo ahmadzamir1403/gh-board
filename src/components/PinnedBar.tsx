@@ -22,7 +22,7 @@ export function PinnedBar() {
       ref={setNodeRef}
       aria-label="Pinned issues dropzone"
       className={[
-        'shrink-0 border-b px-4 py-2.5 ui-transition-colors',
+        'workspace-glass shrink-0 border-b px-4 py-2.5 ui-transition-colors',
         isOver
           ? 'border-[var(--accent-border)] bg-[var(--accent-subtle)]'
           : 'border-[var(--border-subtle)] bg-[var(--bg-sidebar)]',

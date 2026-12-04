@@ -142,7 +142,7 @@ export function CreateIssueModal() {
       onClick={closeCreateModal}
     >
       <div
-        className="flex max-h-[88vh] w-full max-w-[600px] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] shadow-2xl"
+        className="workspace-glass flex max-h-[88vh] w-full max-w-[600px] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">

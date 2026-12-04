@@ -7,21 +7,34 @@ import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { ToastStack } from './components/ToastStack';
 import { TopBar } from './components/TopBar';
+import { resolveBackgroundUrl } from './lib/appearance';
 import { isTauriRuntime, openExternalUrl } from './lib/tauri';
 import { ShowcaseView } from './stageshow/ShowcaseView';
 import { useBoardStore } from './store/boardStore';
 
 export function App() {
   const activeView = useBoardStore((s) => s.activeView);
+  const appearance = useBoardStore((s) => s.appearance);
+  const customBackgroundUrl = useBoardStore((s) => s.customBackgroundUrl);
   const init = useBoardStore((s) => s.init);
   const setActiveView = useBoardStore((s) => s.setActiveView);
   const isCommandPaletteOpen = useBoardStore((s) => s.isCommandPaletteOpen);
   const openCommandPalette = useBoardStore((s) => s.openCommandPalette);
   const closeCommandPalette = useBoardStore((s) => s.closeCommandPalette);
 
+  const resolvedBgUrl = resolveBackgroundUrl(
+    appearance.backgroundPreset,
+    customBackgroundUrl,
+  );
+
   useEffect(() => {
     void init();
   }, [init]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = appearance.theme;
+    document.documentElement.dataset.hasBg = resolvedBgUrl ? 'true' : 'false';
+  }, [appearance.theme, resolvedBgUrl]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -75,16 +88,48 @@ export function App() {
   }
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <Sidebar />
+    <div className="relative flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {resolvedBgUrl && (
+        <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+          <div
+            className="absolute inset-0 bg-cover bg-center bg-no-repeat"
+            style={{
+              backgroundImage: `url("${resolvedBgUrl}")`,
+              filter:
+                appearance.backgroundBlur > 0
+                  ? `blur(${appearance.backgroundBlur}px)`
+                  : undefined,
+              transform: appearance.backgroundBlur > 0 ? 'scale(1.04)' : undefined,
+            }}
+          />
+          <div
+            className="absolute inset-0"
+            style={{
+              backgroundColor: 'var(--bg-scrim)',
+              opacity: appearance.backgroundDim / 100,
+            }}
+          />
+        </div>
+      )}
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <TopBar />
+      {appearance.theme === 'cyberpunk' && (
+        <div
+          aria-hidden="true"
+          className="cyberpunk-ambient-overlay pointer-events-none fixed inset-0 z-0"
+        />
+      )}
 
-        <main className="relative flex min-h-0 flex-1 overflow-hidden">
-          <KanbanBoard />
-          <IssueInspector />
-        </main>
+      <div className="relative z-10 flex h-full w-full min-w-0 overflow-hidden">
+        <Sidebar />
+
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <TopBar />
+
+          <main className="relative flex min-h-0 flex-1 overflow-hidden">
+            <KanbanBoard />
+            <IssueInspector />
+          </main>
+        </div>
       </div>
 
       <CreateIssueModal />

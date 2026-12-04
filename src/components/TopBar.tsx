@@ -59,7 +59,7 @@ export function TopBar() {
   };
 
   return (
-    <header className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4">
+    <header className="workspace-glass flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4">
       {/* Left: Board Switcher */}
       <div className="flex min-w-0 items-center gap-2.5">
         <label htmlFor="board-switcher" className="sr-only">

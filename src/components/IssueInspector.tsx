@@ -286,7 +286,7 @@ export function IssueInspector() {
   return (
     <aside
       aria-label={`Issue #${issue.number} inspector`}
-      className="flex h-full w-[460px] max-w-[92vw] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)] max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-30 max-lg:shadow-2xl"
+      className="workspace-glass flex h-full w-[460px] max-w-[92vw] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)] max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-30 max-lg:shadow-2xl"
     >
       {/* Inspector Header */}
       <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">

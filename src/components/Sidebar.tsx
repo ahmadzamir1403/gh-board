@@ -64,7 +64,7 @@ export function Sidebar() {
   return (
     <aside
       aria-label="Workspace navigation"
-      className="flex h-full w-[248px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]"
+      className="workspace-glass flex h-full w-[248px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]"
     >
       {/* Masthead / Brand */}
       <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4">
