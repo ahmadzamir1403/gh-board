@@ -81,6 +81,7 @@ export function IssueInspector() {
   const pinIssue = useBoardStore((s) => s.pinIssue);
   const unpinIssue = useBoardStore((s) => s.unpinIssue);
   const updateIssue = useBoardStore((s) => s.updateIssue);
+  const requestCloseIssue = useBoardStore((s) => s.requestCloseIssue);
   const addComment = useBoardStore((s) => s.addComment);
 
   const issue = useMemo(() => {
@@ -452,7 +453,15 @@ export function IssueInspector() {
                     type="button"
                     role="radio"
                     aria-checked={active}
-                    onClick={() => void updateIssue(issue.id, { state: stateValue })}
+                    onClick={() => {
+                      if (stateValue === 'CLOSED' && issue.state === 'OPEN') {
+                        requestCloseIssue(issue.id);
+                        return;
+                      }
+                      if (stateValue !== issue.state) {
+                        void updateIssue(issue.id, { state: stateValue });
+                      }
+                    }}
                     className={[
                       'h-full rounded px-2.5 text-[13px] ui-transition-colors',
                       active

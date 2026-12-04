@@ -72,6 +72,9 @@ function filterMockIssues(issues: Issue[], filter: BoardFilter): Issue[] {
   const query = filter.search.trim().toLowerCase();
 
   return issues.filter((issue) => {
+    if (!filter.includeClosed && issue.state === 'CLOSED') {
+      return false;
+    }
     if (!filter.showHiddenRepos && hiddenIds.has(issue.repoId)) {
       return false;
     }

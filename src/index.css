@@ -33,6 +33,7 @@
   --status-open: #3fb950;
   --status-merged: #a371f7;
   --status-closed: #f85149;
+  --status-danger: #f85149;
   --status-warning: #d29922;
   --status-draft: #8490a0;
 
@@ -72,6 +73,7 @@
   --status-open: #00f5a0;
   --status-merged: #e879f9;
   --status-closed: #ff4d7d;
+  --status-danger: #ff4d7d;
   --status-warning: #fbbf24;
   --status-draft: #889ec9;
 }
@@ -102,6 +104,7 @@
   --status-open: #4ade80;
   --status-merged: #c084fc;
   --status-closed: #f87171;
+  --status-danger: #f87171;
   --status-warning: #eab308;
   --status-draft: #8aa396;
 }

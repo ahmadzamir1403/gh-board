@@ -119,6 +119,7 @@ export interface BoardStoreState {
   createModalDefaultColumnId: string | null;
   isSettingsModalOpen: boolean;
   isCommandPaletteOpen: boolean;
+  pendingCloseIssueId: string | null;
   collapsedOrgs: Record<string, boolean>;
   collapsedRepos: Record<string, boolean>;
   expandedSubIssues: Record<string, boolean>;
@@ -149,6 +150,9 @@ export interface BoardStoreState {
   moveIssue: (issueId: string, targetColumnId: string) => Promise<void>;
   pinIssue: (issueId: string) => Promise<void>;
   unpinIssue: (issueId: string) => Promise<void>;
+  requestCloseIssue: (issueId: string) => void;
+  cancelCloseIssue: () => void;
+  confirmCloseIssue: (issueId: string, closingComment?: string) => Promise<void>;
   createIssue: (input: CreateIssueInput) => Promise<Issue | null>;
   updateIssue: (issueId: string, patch: IssuePatch) => Promise<Issue | null>;
   addComment: (issueId: string, body: string) => Promise<IssueComment | null>;
@@ -182,6 +186,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   createModalDefaultColumnId: null,
   isSettingsModalOpen: false,
   isCommandPaletteOpen: false,
+  pendingCloseIssueId: null,
   collapsedOrgs: initialFolders.collapsedOrgs,
   collapsedRepos: initialFolders.collapsedRepos,
   expandedSubIssues: initialFolders.expandedSubIssues,
@@ -694,6 +699,87 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     }
   },
 
+  requestCloseIssue: (issueId) => {
+    set({ pendingCloseIssueId: issueId });
+  },
+
+  cancelCloseIssue: () => {
+    set({ pendingCloseIssueId: null });
+  },
+
+  confirmCloseIssue: async (issueId, closingComment) => {
+    const prevSnapshot = get().snapshot;
+    const prevSelectedId = get().selectedIssueId;
+    const prevDetail = get().selectedIssueDetail;
+    const targetIssue = prevSnapshot.issues.find((i) => i.id === issueId);
+
+    set({ pendingCloseIssueId: null });
+    if (!targetIssue) return;
+
+    const wasPinned =
+      targetIssue.isPinned || prevSnapshot.pinnedIssueIds.includes(issueId);
+    const includeClosed = Boolean(get().filter.includeClosed);
+    const nowIso = new Date().toISOString();
+
+    try {
+      if (closingComment && closingComment.trim().length > 0) {
+        await api.addIssueComment(issueId, closingComment.trim());
+      }
+
+      if (!includeClosed) {
+        const nextIssues = prevSnapshot.issues.filter((i) => i.id !== issueId);
+        const nextPinned = prevSnapshot.pinnedIssueIds.filter((id) => id !== issueId);
+        set({
+          snapshot: {
+            ...prevSnapshot,
+            issues: nextIssues,
+            pinnedIssueIds: nextPinned,
+          },
+          selectedIssueId: prevSelectedId === issueId ? null : prevSelectedId,
+          selectedIssueDetail: prevSelectedId === issueId ? null : prevDetail,
+        });
+      } else {
+        const nextIssues = prevSnapshot.issues.map((i) =>
+          i.id === issueId ? { ...i, state: 'CLOSED' as const, updatedAt: nowIso } : i,
+        );
+        const updatedTarget = nextIssues.find((i) => i.id === issueId);
+        set({
+          snapshot: {
+            ...prevSnapshot,
+            issues: nextIssues,
+          },
+          selectedIssueDetail:
+            prevDetail && prevDetail.issue.id === issueId && updatedTarget
+              ? { ...prevDetail, issue: updatedTarget }
+              : prevDetail,
+        });
+      }
+
+      await api.updateIssue(issueId, { state: 'CLOSED' });
+      if (wasPinned) {
+        try {
+          await api.unpinIssue(issueId);
+        } catch {
+          // Best-effort unpin after closing issue
+        }
+      }
+      await get().refreshSnapshot();
+      get().pushToast({
+        kind: 'success',
+        title: `Closed #${targetIssue.number}`,
+        message: `${targetIssue.repoFullName}: ${targetIssue.title}`,
+      });
+    } catch (err) {
+      set({
+        snapshot: prevSnapshot,
+        selectedIssueId: prevSelectedId,
+        selectedIssueDetail: prevDetail,
+      });
+      const message = extractErrorMessage(err, 'Unable to close issue');
+      get().pushToast({ kind: 'error', title: 'Close issue failed', message });
+    }
+  },
+
   createIssue: async (input) => {
     try {
       const created = await api.createIssue(input);
@@ -717,7 +803,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     const prevDetail = get().selectedIssueDetail;
     const nowIso = new Date().toISOString();
 
-    const optimisticIssues = prevSnapshot.issues.map((issue) => {
+    const mappedIssues = prevSnapshot.issues.map((issue) => {
       if (issue.id !== issueId) return issue;
       return {
         ...issue,
@@ -740,7 +826,11 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       };
     });
 
-    const optimisticTarget = optimisticIssues.find((i) => i.id === issueId);
+    const hideClosedNow = patch.state === 'CLOSED' && !get().filter.includeClosed;
+    const optimisticIssues = hideClosedNow
+      ? mappedIssues.filter((i) => i.id !== issueId)
+      : mappedIssues;
+    const optimisticTarget = mappedIssues.find((i) => i.id === issueId);
 
     set({
       snapshot: { ...prevSnapshot, issues: optimisticIssues },

@@ -120,6 +120,7 @@ export interface BoardFilter {
   labels: string[];
   assignee: string | null;
   showHiddenRepos: boolean;
+  includeClosed?: boolean;
 }
 
 export interface SyncStatusEvent {

@@ -14,6 +14,8 @@ import {
 } from '@dnd-kit/core';
 import type { Issue } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
+import { CloseDropZone } from './CloseDropZone';
+import { CloseIssueModal } from './CloseIssueModal';
 import { IssueRow } from './IssueRow';
 import { KanbanColumn } from './KanbanColumn';
 import { PinnedBar } from './PinnedBar';
@@ -31,6 +33,7 @@ export function KanbanBoard() {
   const cardDisplayMode = useBoardStore((s) => s.cardDisplayMode);
   const moveIssue = useBoardStore((s) => s.moveIssue);
   const pinIssue = useBoardStore((s) => s.pinIssue);
+  const requestCloseIssue = useBoardStore((s) => s.requestCloseIssue);
 
   const [activeIssueId, setActiveIssueId] = useState<string | null>(null);
 
@@ -93,6 +96,11 @@ export function KanbanBoard() {
       return;
     }
 
+    if (overId === 'close-issue-dropzone') {
+      requestCloseIssue(issueId);
+      return;
+    }
+
     const isColumnTarget = sortedColumns.some((col) => col.id === overId);
     if (isColumnTarget) {
       void moveIssue(issueId, overId);
@@ -124,9 +132,12 @@ export function KanbanBoard() {
                 cardDisplayMode={cardDisplayMode}
               />
             ))}
+            <CloseDropZone isDragging={activeIssue !== null} />
           </div>
         </div>
       </div>
+
+      <CloseIssueModal />
 
       <DragOverlay dropAnimation={null}>
         {activeIssue ? (
