@@ -54,6 +54,56 @@ function extractErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+const UI_FOLDERS_STORAGE_KEY = 'gh-board:ui-folders:v1';
+
+interface UiFoldersState {
+  collapsedOrgs: Record<string, boolean>;
+  collapsedRepos: Record<string, boolean>;
+  expandedSubIssues: Record<string, boolean>;
+}
+
+function sanitizeBoolMap(input: unknown): Record<string, boolean> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  const result: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+    if (typeof v === 'boolean') {
+      result[k] = v;
+    }
+  }
+  return result;
+}
+
+function loadUiFoldersState(): UiFoldersState {
+  if (typeof window === 'undefined') {
+    return { collapsedOrgs: {}, collapsedRepos: {}, expandedSubIssues: {} };
+  }
+  try {
+    const raw = window.localStorage.getItem(UI_FOLDERS_STORAGE_KEY);
+    if (!raw) {
+      return { collapsedOrgs: {}, collapsedRepos: {}, expandedSubIssues: {} };
+    }
+    const parsed = JSON.parse(raw) as Partial<UiFoldersState>;
+    return {
+      collapsedOrgs: sanitizeBoolMap(parsed.collapsedOrgs),
+      collapsedRepos: sanitizeBoolMap(parsed.collapsedRepos),
+      expandedSubIssues: sanitizeBoolMap(parsed.expandedSubIssues),
+    };
+  } catch {
+    return { collapsedOrgs: {}, collapsedRepos: {}, expandedSubIssues: {} };
+  }
+}
+
+function saveUiFoldersState(state: UiFoldersState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(UI_FOLDERS_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota or private-mode failures
+  }
+}
+
+const initialFolders = loadUiFoldersState();
+
 let listenersAttached = false;
 let toastSeq = 0;
 
@@ -69,7 +119,9 @@ export interface BoardStoreState {
   createModalDefaultColumnId: string | null;
   isSettingsModalOpen: boolean;
   isCommandPaletteOpen: boolean;
+  collapsedOrgs: Record<string, boolean>;
   collapsedRepos: Record<string, boolean>;
+  expandedSubIssues: Record<string, boolean>;
   toasts: ToastItem[];
   isLoadingDetail: boolean;
   isRefreshingCatalog: boolean;
@@ -88,7 +140,9 @@ export interface BoardStoreState {
   setFilter: (patch: Partial<BoardFilter>) => Promise<void>;
   toggleRepoFilter: (repoId: string) => Promise<void>;
   toggleRepoHidden: (repoId: string) => Promise<void>;
+  toggleOrgCollapsed: (owner: string) => void;
   toggleRepoCardCollapsed: (key: string) => void;
+  toggleSubIssuesExpanded: (issueId: string) => void;
   setCardDisplayMode: (mode: CardDisplayMode) => void;
   setActiveView: (view: ActiveView) => void;
   selectIssue: (issueId: string | null) => Promise<void>;
@@ -128,7 +182,9 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   createModalDefaultColumnId: null,
   isSettingsModalOpen: false,
   isCommandPaletteOpen: false,
-  collapsedRepos: {},
+  collapsedOrgs: initialFolders.collapsedOrgs,
+  collapsedRepos: initialFolders.collapsedRepos,
+  expandedSubIssues: initialFolders.expandedSubIssues,
   toasts: [],
   isLoadingDetail: false,
   isRefreshingCatalog: false,
@@ -425,13 +481,49 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     }
   },
 
+  toggleOrgCollapsed: (owner) => {
+    set((state) => {
+      const collapsedOrgs = {
+        ...state.collapsedOrgs,
+        [owner]: !state.collapsedOrgs[owner],
+      };
+      saveUiFoldersState({
+        collapsedOrgs,
+        collapsedRepos: state.collapsedRepos,
+        expandedSubIssues: state.expandedSubIssues,
+      });
+      return { collapsedOrgs };
+    });
+  },
+
   toggleRepoCardCollapsed: (key) => {
-    set((state) => ({
-      collapsedRepos: {
+    set((state) => {
+      const collapsedRepos = {
         ...state.collapsedRepos,
         [key]: !state.collapsedRepos[key],
-      },
-    }));
+      };
+      saveUiFoldersState({
+        collapsedOrgs: state.collapsedOrgs,
+        collapsedRepos,
+        expandedSubIssues: state.expandedSubIssues,
+      });
+      return { collapsedRepos };
+    });
+  },
+
+  toggleSubIssuesExpanded: (issueId) => {
+    set((state) => {
+      const expandedSubIssues = {
+        ...state.expandedSubIssues,
+        [issueId]: !state.expandedSubIssues[issueId],
+      };
+      saveUiFoldersState({
+        collapsedOrgs: state.collapsedOrgs,
+        collapsedRepos: state.collapsedRepos,
+        expandedSubIssues,
+      });
+      return { expandedSubIssues };
+    });
   },
 
   setCardDisplayMode: (mode) => {

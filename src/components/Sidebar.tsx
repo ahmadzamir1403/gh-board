@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import {
   AtSign,
   ChevronDown,
@@ -38,8 +38,8 @@ export function Sidebar() {
   const openCommandPalette = useBoardStore((s) => s.openCommandPalette);
   const openSettingsModal = useBoardStore((s) => s.openSettingsModal);
   const setActiveView = useBoardStore((s) => s.setActiveView);
-
-  const [collapsedOrgs, setCollapsedOrgs] = useState<Record<string, boolean>>({});
+  const collapsedOrgs = useBoardStore((s) => s.collapsedOrgs);
+  const toggleOrgCollapsed = useBoardStore((s) => s.toggleOrgCollapsed);
 
   const hiddenRepoCount = useMemo(
     () => snapshot.repositories.filter((r) => r.isHidden).length,
@@ -58,7 +58,7 @@ export function Sidebar() {
   }, [snapshot.repositories, filter.showHiddenRepos]);
 
   const toggleOrg = (owner: string) => {
-    setCollapsedOrgs((prev) => ({ ...prev, [owner]: !prev[owner] }));
+    toggleOrgCollapsed(owner);
   };
 
   return (

@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react';
+import type { MouseEvent } from 'react';
 import { useDraggable } from '@dnd-kit/core';
 import {
   CheckCircle2,
@@ -77,8 +77,8 @@ export function IssueRow({ issue, mode, isOverlay = false }: IssueRowProps) {
   const selectIssue = useBoardStore((s) => s.selectIssue);
   const pinIssue = useBoardStore((s) => s.pinIssue);
   const unpinIssue = useBoardStore((s) => s.unpinIssue);
-
-  const [subIssuesExpanded, setSubIssuesExpanded] = useState(false);
+  const subIssuesExpanded = useBoardStore((s) => Boolean(s.expandedSubIssues[issue.id]));
+  const toggleSubIssuesExpanded = useBoardStore((s) => s.toggleSubIssuesExpanded);
 
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: issue.id,
@@ -108,7 +108,7 @@ export function IssueRow({ issue, mode, isOverlay = false }: IssueRowProps) {
 
   const handleToggleSubIssues = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
-    setSubIssuesExpanded((prev) => !prev);
+    toggleSubIssuesExpanded(issue.id);
   };
 
   if (mode === 'flat') {
