@@ -34,6 +34,16 @@ function getInitialActiveView(): ActiveView {
   return params.get('mode') === 'showcase' ? 'showcase' : 'workspace';
 }
 
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (typeof err === 'string' && err.trim().length > 0) return err;
+  if (err instanceof Error && err.message.trim().length > 0) return err.message;
+  if (err && typeof err === 'object' && 'message' in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg.trim().length > 0) return msg;
+  }
+  return fallback;
+}
+
 let listenersAttached = false;
 let toastSeq = 0;
 
@@ -143,7 +153,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       ]);
       set({ auth, snapshot });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to load workspace snapshot';
+      const message = extractErrorMessage(err, 'Unable to load workspace snapshot');
       get().pushToast({
         kind: 'error',
         title: 'Workspace load failed',
@@ -177,7 +187,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         }
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to refresh board';
+      const message = extractErrorMessage(err, 'Unable to refresh board');
       get().pushToast({
         kind: 'error',
         title: 'Refresh failed',
@@ -196,7 +206,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       const snapshot = await api.getBoardSnapshot(nextFilter);
       set({ snapshot });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to apply filter';
+      const message = extractErrorMessage(err, 'Unable to apply filter');
       get().pushToast({ kind: 'error', title: 'Filter error', message });
     }
   },
@@ -250,7 +260,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       });
       await get().refreshSnapshot();
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to update repository visibility';
+      const message = extractErrorMessage(err, 'Unable to update repository visibility');
       get().pushToast({ kind: 'error', title: 'Repository update failed', message });
       await get().refreshSnapshot();
     }
@@ -312,7 +322,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       if (get().selectedIssueId === issueId) {
         set({ isLoadingDetail: false });
       }
-      const message = err instanceof Error ? err.message : 'Unable to load issue details';
+      const message = extractErrorMessage(err, 'Unable to load issue details');
       get().pushToast({ kind: 'error', title: 'Issue load failed', message });
     }
   },
@@ -358,7 +368,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       await api.moveIssueColumn(issueId, targetColumnId);
     } catch (err) {
       set({ snapshot: prevSnapshot, selectedIssueDetail: prevDetail });
-      const message = err instanceof Error ? err.message : 'GitHub rejected status move';
+      const message = extractErrorMessage(err, 'GitHub rejected status move');
       get().pushToast({
         kind: 'error',
         title: `Could not move #${targetIssue.number}`,
@@ -397,7 +407,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       await api.pinIssue(issueId);
     } catch (err) {
       set({ snapshot: prevSnapshot, selectedIssueDetail: prevDetail });
-      const message = err instanceof Error ? err.message : 'Unable to pin issue';
+      const message = extractErrorMessage(err, 'Unable to pin issue');
       get().pushToast({ kind: 'error', title: 'Pin failed', message });
     }
   },
@@ -428,7 +438,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       await api.unpinIssue(issueId);
     } catch (err) {
       set({ snapshot: prevSnapshot, selectedIssueDetail: prevDetail });
-      const message = err instanceof Error ? err.message : 'Unable to unpin issue';
+      const message = extractErrorMessage(err, 'Unable to unpin issue');
       get().pushToast({ kind: 'error', title: 'Unpin failed', message });
     }
   },
@@ -445,7 +455,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       });
       return created;
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to create issue';
+      const message = extractErrorMessage(err, 'Unable to create issue');
       get().pushToast({ kind: 'error', title: 'Issue creation failed', message });
       return null;
     }
@@ -503,7 +513,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       return updated;
     } catch (err) {
       set({ snapshot: prevSnapshot, selectedIssueDetail: prevDetail });
-      const message = err instanceof Error ? err.message : 'Unable to save issue changes';
+      const message = extractErrorMessage(err, 'Unable to save issue changes');
       get().pushToast({ kind: 'error', title: 'Update failed', message });
       return null;
     }
@@ -525,7 +535,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       }
       return comment;
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to post comment';
+      const message = extractErrorMessage(err, 'Unable to post comment');
       get().pushToast({ kind: 'error', title: 'Comment failed', message });
       return null;
     }
@@ -547,7 +557,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       await get().refreshSnapshot();
       return report;
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Manual sync failed';
+      const message = extractErrorMessage(err, 'Manual sync failed');
       set((state) => ({
         snapshot: {
           ...state.snapshot,
@@ -591,7 +601,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       });
     } catch (err) {
       set({ snapshot: prevSnapshot });
-      const message = err instanceof Error ? err.message : 'Unable to save sync config';
+      const message = extractErrorMessage(err, 'Unable to save sync config');
       get().pushToast({ kind: 'error', title: 'Settings error', message });
     }
   },
@@ -608,7 +618,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       });
       return auth;
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to read gh auth token';
+      const message = extractErrorMessage(err, 'Unable to read gh auth token');
       get().pushToast({ kind: 'error', title: 'GitHub CLI import failed', message });
       return null;
     }
@@ -626,7 +636,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       });
       return auth;
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Invalid token';
+      const message = extractErrorMessage(err, 'Invalid token');
       get().pushToast({ kind: 'error', title: 'Token validation failed', message });
       return null;
     }
@@ -643,7 +653,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       });
       return prompt;
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to start device flow';
+      const message = extractErrorMessage(err, 'Unable to start device flow');
       get().pushToast({ kind: 'error', title: 'Device login failed', message });
       return null;
     }
@@ -665,7 +675,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       await get().refreshSnapshot();
       get().pushToast({ kind: 'info', title: 'Signed out' });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to clear credentials';
+      const message = extractErrorMessage(err, 'Unable to clear credentials');
       get().pushToast({ kind: 'error', title: 'Sign out failed', message });
     }
   },

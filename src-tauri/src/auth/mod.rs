@@ -15,7 +15,7 @@ const KEYRING_SERVICE: &str = "gh-board";
 const KEYRING_USERNAME: &str = "github_token";
 const AUTH_META_KEY: &str = "auth_state_meta";
 const REQUIRED_OAUTH_SCOPES: &str = "repo read:org project";
-const DEFAULT_OAUTH_CLIENT_ID: &str = "Ov23liGhBoardDesktopApp";
+const DEFAULT_OAUTH_CLIENT_ID: &str = "Ov23liepZfuUVJ9QAgZr";
 
 /// Stores the raw GitHub access token securely in the OS credential manager (Windows Credential Manager).
 pub fn store_token(token: &str) -> AppResult<()> {
@@ -232,7 +232,18 @@ pub async fn start_device_flow(
         )));
     }
 
-    let payload: DeviceCodeResponse = resp.json().await?;
+    let body_value: serde_json::Value = resp.json().await?;
+    if let Some(err) = body_value.get("error").and_then(|v| v.as_str()) {
+        let desc = body_value
+            .get("error_description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("No additional details provided");
+        return Err(AppError::Auth(format!(
+            "GitHub device flow error: {err} ({desc})"
+        )));
+    }
+
+    let payload: DeviceCodeResponse = serde_json::from_value(body_value)?;
     let prompt = DeviceCodePrompt {
         user_code: payload.user_code.clone(),
         verification_uri: payload.verification_uri.clone(),
