@@ -7,6 +7,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { ToastStack } from './components/ToastStack';
 import { TopBar } from './components/TopBar';
+import { isTauriRuntime, openExternalUrl } from './lib/tauri';
 import { ShowcaseView } from './stageshow/ShowcaseView';
 import { useBoardStore } from './store/boardStore';
 
@@ -21,6 +22,26 @@ export function App() {
   useEffect(() => {
     void init();
   }, [init]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+
+    const handleExternalLinkClick = (event: MouseEvent) => {
+      if (event.defaultPrevented) return;
+      const target =
+        event.target instanceof Element ? event.target.closest('a[href]') : null;
+      if (!(target instanceof HTMLAnchorElement)) return;
+      if (target.target !== '_blank') return;
+      const href = target.href;
+      if (href.startsWith('https://') || href.startsWith('http://')) {
+        event.preventDefault();
+        void openExternalUrl(href);
+      }
+    };
+
+    document.addEventListener('click', handleExternalLinkClick);
+    return () => document.removeEventListener('click', handleExternalLinkClick);
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

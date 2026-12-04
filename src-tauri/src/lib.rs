@@ -59,6 +59,7 @@ pub fn run() {
             commands::auth::auth_import_gh_cli,
             commands::auth::auth_set_pat,
             commands::auth::auth_logout,
+            commands::auth::open_external_url,
             commands::board::get_board_snapshot,
             commands::issues::get_issue_detail,
             commands::board::list_available_repos,

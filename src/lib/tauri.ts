@@ -453,6 +453,13 @@ export async function triggerManualSync(): Promise<SyncReport> {
   };
 }
 
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('open_external_url', { url });
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
 // Local helper for toggling repo visibility in browser preview mode
 export function setMockRepoHidden(repoId: string, isHidden: boolean): void {
   if (isTauriRuntime()) return;

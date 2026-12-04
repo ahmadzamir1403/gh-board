@@ -10,6 +10,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
+import { openExternalUrl } from '../lib/tauri';
 import type { SyncConfig, SyncMode } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
 
@@ -289,6 +290,9 @@ export function SettingsModal() {
                     <p className="mt-1 font-mono text-[16px] font-semibold tracking-[0.08em] text-[var(--text-primary)]">
                       {deviceCodePrompt.userCode}
                     </p>
+                    <p className="mt-1 select-all font-mono text-[13px] text-[var(--text-secondary)]">
+                      {deviceCodePrompt.verificationUri}
+                    </p>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -307,6 +311,11 @@ export function SettingsModal() {
                       href={deviceCodePrompt.verificationUri}
                       target="_blank"
                       rel="noreferrer"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void openExternalUrl(deviceCodePrompt.verificationUri);
+                      }}
                       className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)] ui-transition-colors"
                     >
                       <span>Open GitHub</span>
