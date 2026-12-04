@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Check,
   Copy,
@@ -6,12 +6,14 @@ import {
   KeyRound,
   Loader2,
   LogOut,
+  RefreshCw,
+  Search,
   ShieldCheck,
   Terminal,
   X,
 } from 'lucide-react';
 import { openExternalUrl } from '../lib/tauri';
-import type { SyncConfig, SyncMode } from '../lib/types';
+import type { Repository, SyncConfig, SyncMode } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
 
 const SYNC_MODE_OPTIONS: Array<{
@@ -64,15 +66,18 @@ export function SettingsModal() {
   const auth = useBoardStore((s) => s.auth);
   const isDemoMode = useBoardStore((s) => s.isDemoMode);
   const deviceCodePrompt = useBoardStore((s) => s.deviceCodePrompt);
+  const isRefreshingCatalog = useBoardStore((s) => s.isRefreshingCatalog);
 
   const closeSettingsModal = useBoardStore((s) => s.closeSettingsModal);
   const updateSyncConfig = useBoardStore((s) => s.updateSyncConfig);
+  const refreshRemoteCatalog = useBoardStore((s) => s.refreshRemoteCatalog);
   const importGhCliAuth = useBoardStore((s) => s.importGhCliAuth);
   const setPatAuth = useBoardStore((s) => s.setPatAuth);
   const startDeviceFlowAuth = useBoardStore((s) => s.startDeviceFlowAuth);
   const logoutAuth = useBoardStore((s) => s.logoutAuth);
 
   const [draftConfig, setDraftConfig] = useState<SyncConfig>(snapshot.syncConfig);
+  const [repoSearch, setRepoSearch] = useState('');
   const [patInput, setPatInput] = useState('');
   const [authBusy, setAuthBusy] = useState<'gh_cli' | 'pat' | 'device' | 'logout' | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
@@ -84,6 +89,7 @@ export function SettingsModal() {
       ...snapshot.syncConfig,
       trackedRepoIds: [...snapshot.syncConfig.trackedRepoIds],
     });
+    setRepoSearch('');
     setPatInput('');
     setCopiedCode(false);
   }, [isOpen, snapshot.syncConfig]);
@@ -99,6 +105,41 @@ export function SettingsModal() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, closeSettingsModal]);
+
+  const effectiveTrackedSet = useMemo(() => {
+    if (draftConfig.trackedRepoIds.length > 0) {
+      return new Set(draftConfig.trackedRepoIds);
+    }
+    return new Set(
+      snapshot.repositories.filter((r) => !r.isHidden).map((r) => r.id),
+    );
+  }, [draftConfig.trackedRepoIds, snapshot.repositories]);
+
+  const groupedRepos = useMemo(() => {
+    const query = repoSearch.trim().toLowerCase();
+    const filtered = query
+      ? snapshot.repositories.filter(
+          (repo) =>
+            repo.fullName.toLowerCase().includes(query) ||
+            repo.owner.toLowerCase().includes(query) ||
+            repo.name.toLowerCase().includes(query),
+        )
+      : snapshot.repositories;
+
+    const byOwner = new Map<string, Repository[]>();
+    for (const repo of filtered) {
+      const list = byOwner.get(repo.owner) ?? [];
+      list.push(repo);
+      byOwner.set(repo.owner, list);
+    }
+
+    return Array.from(byOwner.entries())
+      .sort((a, b) => a[0].toLowerCase().localeCompare(b[0].toLowerCase()))
+      .map(([owner, repos]) => [
+        owner,
+        [...repos].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())),
+      ] as const);
+  }, [snapshot.repositories, repoSearch]);
 
   if (!isOpen) return null;
 
@@ -148,12 +189,33 @@ export function SettingsModal() {
 
   const toggleTrackedRepo = (repoId: string) => {
     setDraftConfig((prev) => {
-      const exists = prev.trackedRepoIds.includes(repoId);
+      const base =
+        prev.trackedRepoIds.length > 0
+          ? prev.trackedRepoIds
+          : snapshot.repositories.filter((r) => !r.isHidden).map((r) => r.id);
+      const exists = base.includes(repoId);
       return {
         ...prev,
         trackedRepoIds: exists
-          ? prev.trackedRepoIds.filter((id) => id !== repoId)
-          : [...prev.trackedRepoIds, repoId],
+          ? base.filter((id) => id !== repoId)
+          : [...base, repoId],
+      };
+    });
+  };
+
+  const toggleOrgRepos = (repos: Repository[], selectAll: boolean) => {
+    const orgIds = new Set(repos.map((r) => r.id));
+    setDraftConfig((prev) => {
+      const base =
+        prev.trackedRepoIds.length > 0
+          ? prev.trackedRepoIds
+          : snapshot.repositories.filter((r) => !r.isHidden).map((r) => r.id);
+      const next = selectAll
+        ? Array.from(new Set([...base, ...repos.map((r) => r.id)]))
+        : base.filter((id) => !orgIds.has(id));
+      return {
+        ...prev,
+        trackedRepoIds: next,
       };
     });
   };
@@ -472,40 +534,128 @@ export function SettingsModal() {
             aria-label="Tracked repositories"
             className="space-y-2.5 border-t border-[var(--border-subtle)] pt-5"
           >
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">
-                Tracked repositories
-              </h3>
-              <span className="tabular-nums text-[13px] text-[var(--text-muted)]">
-                {draftConfig.trackedRepoIds.length} of {snapshot.repositories.length} active
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                  Tracked repositories
+                </h3>
+                <span className="tabular-nums text-[13px] text-[var(--text-muted)]">
+                  {effectiveTrackedSet.size} of {snapshot.repositories.length} active
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void refreshRemoteCatalog()}
+                disabled={isRefreshingCatalog || !auth.authenticated}
+                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50 ui-transition-colors"
+                title="Fetch latest organizations, repositories, and Projects v2 from GitHub"
+              >
+                <RefreshCw
+                  className={[
+                    'h-3.5 w-3.5 shrink-0',
+                    isRefreshingCatalog ? 'animate-spin text-[var(--accent-hover)]' : '',
+                  ].join(' ')}
+                />
+                <span>{isRefreshingCatalog ? 'Refreshing...' : 'Refresh repos & projects'}</span>
+              </button>
             </div>
 
-            <div className="divide-y divide-[var(--border-subtle)] rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)]">
-              {snapshot.repositories.map((repo) => {
-                const isTracked = draftConfig.trackedRepoIds.includes(repo.id);
-                return (
-                  <label
-                    key={repo.id}
-                    className="flex cursor-pointer items-center justify-between gap-3 px-3 py-2 hover:bg-[var(--bg-surface-hover)] ui-transition-colors"
+            {snapshot.repositories.length > 8 && (
+              <div className="relative flex items-center">
+                <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <input
+                  type="text"
+                  value={repoSearch}
+                  onChange={(e) => setRepoSearch(e.target.value)}
+                  placeholder="Filter repositories or organizations..."
+                  aria-label="Filter tracked repositories"
+                  className="h-8 w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] pl-8 pr-7 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors"
+                />
+                {repoSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setRepoSearch('')}
+                    aria-label="Clear repository filter"
+                    className="absolute right-1.5 flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] ui-transition-colors"
                   >
-                    <span className="flex min-w-0 items-center gap-2.5">
-                      <input
-                        type="checkbox"
-                        checked={isTracked}
-                        onChange={() => toggleTrackedRepo(repo.id)}
-                        className="h-4 w-4 rounded accent-[var(--accent)]"
-                      />
-                      <span className="truncate font-medium text-[var(--text-primary)]">
-                        {repo.fullName}
-                      </span>
-                    </span>
-                    <span className="tabular-nums shrink-0 text-[13px] text-[var(--text-muted)]">
-                      {repo.openIssueCount} open
-                    </span>
-                  </label>
-                );
-              })}
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="max-h-[260px] overflow-y-auto rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)]">
+              {snapshot.repositories.length === 0 ? (
+                <div className="px-3.5 py-5 text-center text-[13px] text-[var(--text-muted)]">
+                  {auth.authenticated
+                    ? 'No repositories loaded yet. Click Refresh repos & projects to discover your GitHub repositories.'
+                    : 'Sign in to GitHub above to load your organizations and repositories.'}
+                </div>
+              ) : groupedRepos.length === 0 ? (
+                <div className="px-3.5 py-5 text-center text-[13px] text-[var(--text-muted)]">
+                  No repositories match "{repoSearch.trim()}".
+                </div>
+              ) : (
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {groupedRepos.map(([owner, repos]) => {
+                    const activeInOrg = repos.filter((r) => effectiveTrackedSet.has(r.id)).length;
+                    const allSelected = activeInOrg === repos.length;
+
+                    return (
+                      <div key={owner}>
+                        <div className="flex items-center justify-between gap-2 bg-[var(--bg-surface-elevated)] px-3 py-1.5 text-[13px]">
+                          <span className="truncate font-medium text-[var(--text-secondary)]">
+                            {owner}
+                          </span>
+                          <div className="flex shrink-0 items-center gap-3">
+                            <span className="tabular-nums text-[var(--text-muted)]">
+                              {activeInOrg}/{repos.length}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => toggleOrgRepos(repos, !allSelected)}
+                              className="text-[13px] font-medium text-[var(--accent-hover)] hover:underline"
+                            >
+                              {allSelected ? 'Clear' : 'Select all'}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
+                          {repos.map((repo) => {
+                            const isTracked = effectiveTrackedSet.has(repo.id);
+                            return (
+                              <label
+                                key={repo.id}
+                                className="flex cursor-pointer items-center justify-between gap-3 px-3 py-2 hover:bg-[var(--bg-surface-hover)] ui-transition-colors"
+                              >
+                                <span className="flex min-w-0 items-center gap-2.5">
+                                  <input
+                                    type="checkbox"
+                                    checked={isTracked}
+                                    onChange={() => toggleTrackedRepo(repo.id)}
+                                    className="h-4 w-4 rounded accent-[var(--accent)]"
+                                  />
+                                  <span className="truncate">
+                                    <span className="text-[var(--text-muted)]">{repo.owner} / </span>
+                                    <span className="font-medium text-[var(--text-primary)]">
+                                      {repo.name}
+                                    </span>
+                                  </span>
+                                </span>
+                                <span className="tabular-nums shrink-0 text-[13px] text-[var(--text-muted)]">
+                                  {repo.openIssueCount} open
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </section>
         </div>

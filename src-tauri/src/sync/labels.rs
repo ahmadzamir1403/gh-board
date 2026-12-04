@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use chrono::Utc;
+use tracing::warn;
 
 use crate::db::migrations::DEFAULT_LABEL_BOARD_ID;
 use crate::db::{queries, Database};
@@ -97,7 +98,29 @@ impl StatusBackend for LabelsBackend {
 
     async fn fetch_items(&self, _cursor: Option<&str>) -> Result<SyncBatch, SyncError> {
         let columns = self.fetch_columns().await?;
-        let mut repos = self.db.with_conn(|conn| {
+
+        // Refresh repository discovery whenever tracked_repo_ids is empty so newly authorized
+        // orgs/repos (e.g. after switching auth method) are always discovered while preserving
+        // existing `is_hidden` preferences via `upsert_repository`.
+        let mut discovered_repos = Vec::new();
+        if self.tracked_repo_ids.is_empty() {
+            match self.github.list_user_repos(&self.token).await {
+                Ok(remote_repos) => {
+                    self.db.with_conn(|conn| {
+                        for repo in &remote_repos {
+                            queries::upsert_repository(conn, repo, None)?;
+                        }
+                        Ok(())
+                    })?;
+                    discovered_repos = remote_repos;
+                }
+                Err(err) => {
+                    warn!("Repository discovery failed during label sync, using cached repos: {err}");
+                }
+            }
+        }
+
+        let repos = self.db.with_conn(|conn| {
             let all = queries::list_repositories(conn, false)?;
             if self.tracked_repo_ids.is_empty() {
                 Ok(all)
@@ -108,19 +131,6 @@ impl StatusBackend for LabelsBackend {
                     .collect())
             }
         })?;
-
-        let mut discovered_repos = Vec::new();
-        if repos.is_empty() && self.tracked_repo_ids.is_empty() {
-            let remote_repos = self.github.list_user_repos(&self.token).await?;
-            self.db.with_conn(|conn| {
-                for repo in &remote_repos {
-                    queries::upsert_repository(conn, repo, None)?;
-                }
-                Ok(())
-            })?;
-            discovered_repos = remote_repos.clone();
-            repos = remote_repos;
-        }
 
         let mut issues = Vec::new();
         let mut synced_repos = 0usize;
@@ -134,15 +144,15 @@ impl StatusBackend for LabelsBackend {
             match self
                 .github
                 .fetch_repo_issues(&self.token, &repo.full_name, existing_etag.as_deref())
-                .await?
+                .await
             {
-                ConditionalResponse::NotModified => {
+                Ok(ConditionalResponse::NotModified) => {
                     self.db.with_conn(|conn| {
                         queries::update_repository_sync_meta(conn, &repo.id, None, &now)
                     })?;
                     synced_repos += 1;
                 }
-                ConditionalResponse::Modified { data, etag } => {
+                Ok(ConditionalResponse::Modified { data, etag }) => {
                     for rest_issue in data {
                         let domain_labels: Vec<IssueLabel> = rest_issue
                             .labels
@@ -166,6 +176,10 @@ impl StatusBackend for LabelsBackend {
                         )
                     })?;
                     synced_repos += 1;
+                }
+                Err(err) => {
+                    warn!("Skipping repo {}: {err}", repo.full_name);
+                    continue;
                 }
             }
         }

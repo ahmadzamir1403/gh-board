@@ -62,11 +62,13 @@ export interface BoardStoreState {
   collapsedRepos: Record<string, boolean>;
   toasts: ToastItem[];
   isLoadingDetail: boolean;
+  isRefreshingCatalog: boolean;
   isDemoMode: boolean;
   deviceCodePrompt: DeviceCodePrompt | null;
 
   init: () => Promise<void>;
   refreshSnapshot: () => Promise<void>;
+  refreshRemoteCatalog: () => Promise<void>;
   setFilter: (patch: Partial<BoardFilter>) => Promise<void>;
   toggleRepoFilter: (repoId: string) => Promise<void>;
   toggleRepoHidden: (repoId: string) => Promise<void>;
@@ -113,6 +115,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   collapsedRepos: {},
   toasts: [],
   isLoadingDetail: false,
+  isRefreshingCatalog: false,
   isDemoMode: !api.isTauriRuntime(),
   deviceCodePrompt: null,
 
@@ -152,6 +155,9 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         api.getBoardSnapshot(get().filter),
       ]);
       set({ auth, snapshot });
+      if (auth.authenticated && snapshot.repositories.length === 0) {
+        void get().refreshRemoteCatalog();
+      }
     } catch (err) {
       const message = extractErrorMessage(err, 'Unable to load workspace snapshot');
       get().pushToast({
@@ -167,11 +173,15 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       const snapshot = await api.getBoardSnapshot(get().filter);
       set({ snapshot });
       if (get().deviceCodePrompt !== null || snapshot.currentUser !== get().auth.username) {
+        const wasAuthenticated = get().auth.authenticated;
         const auth = await api.authStatus();
         set((state) => ({
           auth,
           deviceCodePrompt: auth.authenticated ? null : state.deviceCodePrompt,
         }));
+        if (!wasAuthenticated && auth.authenticated) {
+          void get().refreshRemoteCatalog();
+        }
       }
       const selectedId = get().selectedIssueId;
       if (selectedId) {
@@ -193,6 +203,27 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         title: 'Refresh failed',
         message,
       });
+    }
+  },
+
+  refreshRemoteCatalog: async () => {
+    if (get().isRefreshingCatalog) return;
+    set({ isRefreshingCatalog: true });
+    try {
+      await Promise.allSettled([
+        api.listAvailableRepos(),
+        api.listAvailableProjects(),
+      ]);
+      await get().refreshSnapshot();
+    } catch (err) {
+      const message = extractErrorMessage(err, 'Unable to refresh GitHub repositories and projects');
+      get().pushToast({
+        kind: 'error',
+        title: 'Catalog refresh failed',
+        message,
+      });
+    } finally {
+      set({ isRefreshingCatalog: false });
     }
   },
 
@@ -610,7 +641,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     try {
       const auth = await api.authImportGhCli();
       set({ auth, deviceCodePrompt: null });
-      await get().refreshSnapshot();
+      await get().refreshRemoteCatalog();
       get().pushToast({
         kind: 'success',
         title: 'Imported GitHub CLI token',
@@ -628,7 +659,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     try {
       const auth = await api.authSetPat(token);
       set({ auth, deviceCodePrompt: null });
-      await get().refreshSnapshot();
+      await get().refreshRemoteCatalog();
       get().pushToast({
         kind: 'success',
         title: 'Personal Access Token saved',
@@ -693,6 +724,9 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
 
   openSettingsModal: () => {
     set({ isSettingsModalOpen: true });
+    if (get().auth.authenticated) {
+      void get().refreshRemoteCatalog();
+    }
   },
 
   closeSettingsModal: () => {

@@ -62,6 +62,50 @@ fn load_auth_meta(db: &Database) -> AppResult<Option<AuthState>> {
     }
 }
 
+/// Immediately discovers accessible repositories (personal + orgs) and Projects v2
+/// into SQLite after authentication so organizations appear right away.
+pub async fn hydrate_remote_catalog(db: &Database, github: &GitHubClient, token: &str) {
+    match github.list_user_repos(token).await {
+        Ok(remote_repos) => {
+            if let Err(err) = db.with_conn(|conn| {
+                for repo in &remote_repos {
+                    queries::upsert_repository(conn, repo, None)?;
+                }
+                Ok(())
+            }) {
+                warn!("Failed to upsert discovered repositories into SQLite: {err}");
+            } else {
+                info!("Hydrated {} repositories after authentication", remote_repos.len());
+            }
+        }
+        Err(err) => {
+            warn!("Initial repository discovery after auth failed: {err}");
+        }
+    }
+
+    match github.fetch_viewer_projects(token).await {
+        Ok(remote_projects) => {
+            let active_id = db
+                .with_conn(queries::load_sync_config)
+                .ok()
+                .and_then(|c| c.active_project_id);
+            if let Err(err) = db.with_conn(|conn| {
+                for mut proj in remote_projects {
+                    proj.is_active = active_id.as_deref() == Some(proj.id.as_str());
+                    queries::upsert_project(conn, &proj)?;
+                }
+                Ok(())
+            }) {
+                warn!("Failed to upsert discovered Projects v2 into SQLite: {err}");
+            }
+        }
+        Err(err) => {
+            // Tolerate missing `project` scope or GraphQL errors cleanly.
+            warn!("Initial Projects v2 discovery after auth skipped: {err}");
+        }
+    }
+}
+
 /// Returns the current authentication status without exposing any secret token.
 pub async fn auth_status(db: &Database, github: &GitHubClient) -> AppResult<AuthState> {
     let Some(token) = get_token()? else {
@@ -139,6 +183,7 @@ pub async fn import_gh_cli(db: &Database, github: &GitHubClient) -> AppResult<Au
         scopes: validated.scopes,
     };
     save_auth_meta(db, &state)?;
+    hydrate_remote_catalog(db, github, &token).await;
     info!("Imported GitHub CLI token for {:?}", state.username);
     Ok(state)
 }
@@ -168,6 +213,7 @@ pub async fn set_pat(
         scopes: validated.scopes,
     };
     save_auth_meta(db, &state)?;
+    hydrate_remote_catalog(db, github, token).await;
     info!("Stored GitHub PAT for {:?}", state.username);
     Ok(state)
 }
@@ -306,6 +352,7 @@ pub async fn start_device_flow(
                             scopes: validated.scopes,
                         };
                         let _ = save_auth_meta(&db, &state);
+                        hydrate_remote_catalog(&db, &github, &access_token).await;
                         info!("Completed GitHub OAuth device flow for {:?}", state.username);
                         let _ = app.emit("board:updated", ());
                     }

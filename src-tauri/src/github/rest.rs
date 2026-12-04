@@ -1,6 +1,9 @@
+use std::collections::HashSet;
+
 use reqwest::header::{ACCEPT, AUTHORIZATION};
 use serde::Deserialize;
 use serde_json::json;
+use tracing::warn;
 
 use crate::error::AppResult;
 use crate::github::{ConditionalResponse, GitHubClient, GITHUB_API_BASE};
@@ -33,6 +36,11 @@ struct RestRepo {
 
 #[derive(Debug, Deserialize)]
 struct RestOwner {
+    login: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestOrg {
     login: String,
 }
 
@@ -168,32 +176,127 @@ impl GitHubClient {
         })
     }
 
-    /// Lists repositories accessible to the authenticated user (personal + org memberships).
-    pub async fn list_user_repos(&self, token: &str) -> AppResult<Vec<Repository>> {
-        let url = format!(
-            "{GITHUB_API_BASE}/user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page=100"
-        );
-        let resp = self
-            .http()
-            .get(&url)
-            .header(AUTHORIZATION, Self::auth_header(token)?)
-            .header(ACCEPT, "application/vnd.github+json")
-            .send()
-            .await?;
+    /// Lists organization logins the authenticated user belongs to (`GET /user/orgs`).
+    pub async fn list_user_orgs(&self, token: &str) -> AppResult<Vec<String>> {
+        let mut orgs = Vec::new();
+        for page in 1..=5 {
+            let url = format!("{GITHUB_API_BASE}/user/orgs?per_page=100&page={page}");
+            let resp = self
+                .http()
+                .get(&url)
+                .header(AUTHORIZATION, Self::auth_header(token)?)
+                .header(ACCEPT, "application/vnd.github+json")
+                .send()
+                .await?;
 
-        let raw: Vec<RestRepo> = self.parse_json_response(resp).await?;
-        Ok(raw
-            .into_iter()
-            .map(|r| Repository {
-                id: r.node_id,
-                owner: r.owner.login,
-                name: r.name,
-                full_name: r.full_name,
-                is_hidden: false,
-                open_issue_count: r.open_issues_count.unwrap_or(0),
-                last_synced_at: None,
-            })
-            .collect())
+            let batch: Vec<RestOrg> = self.parse_json_response(resp).await?;
+            let batch_len = batch.len();
+            orgs.extend(batch.into_iter().map(|o| o.login));
+            if batch_len < 100 {
+                break;
+            }
+        }
+        Ok(orgs)
+    }
+
+    /// Lists repositories accessible to the authenticated user across personal repos
+    /// (paginated `/user/repos`) and all accessible organizations (`/user/orgs` -> `/orgs/{org}/repos`),
+    /// deduplicated by GitHub `node_id`.
+    pub async fn list_user_repos(&self, token: &str) -> AppResult<Vec<Repository>> {
+        let mut seen = HashSet::new();
+        let mut repos = Vec::new();
+
+        // 1. Fetch paginated /user/repos (owner, collaborator, organization_member).
+        for page in 1..=5 {
+            let url = format!(
+                "{GITHUB_API_BASE}/user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page=100&page={page}"
+            );
+            let resp = self
+                .http()
+                .get(&url)
+                .header(AUTHORIZATION, Self::auth_header(token)?)
+                .header(ACCEPT, "application/vnd.github+json")
+                .send()
+                .await?;
+
+            let batch: Vec<RestRepo> = self.parse_json_response(resp).await?;
+            let batch_len = batch.len();
+            for r in batch {
+                if seen.insert(r.node_id.clone()) {
+                    repos.push(Repository {
+                        id: r.node_id,
+                        owner: r.owner.login,
+                        name: r.name,
+                        full_name: r.full_name,
+                        is_hidden: false,
+                        open_issue_count: r.open_issues_count.unwrap_or(0),
+                        last_synced_at: None,
+                    });
+                }
+            }
+            if batch_len < 100 {
+                break;
+            }
+        }
+
+        // 2. Also query /user/orgs -> /orgs/{org}/repos so org repos beyond /user/repos page limits
+        //    or SSO/org-only memberships are always discovered.
+        match self.list_user_orgs(token).await {
+            Ok(orgs) => {
+                for org in orgs {
+                    for page in 1..=5 {
+                        let url = format!(
+                            "{GITHUB_API_BASE}/orgs/{org}/repos?sort=updated&per_page=100&page={page}"
+                        );
+                        let resp = match self
+                            .http()
+                            .get(&url)
+                            .header(AUTHORIZATION, Self::auth_header(token)?)
+                            .header(ACCEPT, "application/vnd.github+json")
+                            .send()
+                            .await
+                        {
+                            Ok(r) => r,
+                            Err(err) => {
+                                warn!("Skipping org {org} repos (HTTP error): {err}");
+                                break;
+                            }
+                        };
+
+                        let batch: Vec<RestRepo> = match self.parse_json_response(resp).await {
+                            Ok(b) => b,
+                            Err(err) => {
+                                warn!("Skipping org {org} repos: {err}");
+                                break;
+                            }
+                        };
+
+                        let batch_len = batch.len();
+                        for r in batch {
+                            if seen.insert(r.node_id.clone()) {
+                                repos.push(Repository {
+                                    id: r.node_id,
+                                    owner: r.owner.login,
+                                    name: r.name,
+                                    full_name: r.full_name,
+                                    is_hidden: false,
+                                    open_issue_count: r.open_issues_count.unwrap_or(0),
+                                    last_synced_at: None,
+                                });
+                            }
+                        }
+                        if batch_len < 100 {
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                warn!("Could not list user organizations via /user/orgs: {err}");
+            }
+        }
+
+        Ok(repos)
     }
 
     /// Fetches issues for `owner/repo` using conditional `ETag` (`If-None-Match`).
