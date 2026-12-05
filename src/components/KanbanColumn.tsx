@@ -66,7 +66,7 @@ export const KanbanColumn = memo(function KanbanColumn({
       ref={setNodeRef}
       aria-label={`${column.name} column`}
       className={[
-        'workspace-glass flex h-full w-[356px] shrink-0 flex-col rounded-lg border ui-transition-colors',
+        'workspace-glass flex h-full min-w-[260px] max-w-[480px] flex-1 flex-col rounded-lg border ui-transition-colors',
         isOver
           ? 'border-[var(--accent-border)] bg-[var(--accent-subtle)]'
           : 'border-[var(--border-subtle)] bg-[var(--bg-sidebar)]',

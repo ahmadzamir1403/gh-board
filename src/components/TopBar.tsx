@@ -1,6 +1,7 @@
 import {
   LayoutList,
   Layers,
+  PanelLeft,
   Plus,
   RefreshCw,
   Search,
@@ -26,6 +27,8 @@ export function TopBar() {
   const snapshot = useBoardStore((s) => s.snapshot);
   const filter = useBoardStore((s) => s.filter);
   const cardDisplayMode = useBoardStore((s) => s.cardDisplayMode);
+  const isSidebarOpen = useBoardStore((s) => s.isSidebarOpen);
+  const toggleSidebar = useBoardStore((s) => s.toggleSidebar);
   const setFilter = useBoardStore((s) => s.setFilter);
   const setCardDisplayMode = useBoardStore((s) => s.setCardDisplayMode);
   const triggerSync = useBoardStore((s) => s.triggerSync);
@@ -59,9 +62,25 @@ export function TopBar() {
   };
 
   return (
-    <header className="workspace-glass flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4">
-      {/* Left: Board Switcher */}
-      <div className="flex min-w-0 items-center gap-2.5">
+    <header className="workspace-glass flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 sm:gap-3 sm:px-4">
+      {/* Left: Sidebar Toggle + Board Switcher */}
+      <div className="flex min-w-0 shrink items-center gap-2">
+        <button
+          type="button"
+          onClick={toggleSidebar}
+          aria-label="Toggle sidebar"
+          aria-expanded={isSidebarOpen}
+          title={isSidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+          className={[
+            'flex h-8 w-8 shrink-0 items-center justify-center rounded-md border ui-transition-colors',
+            isSidebarOpen
+              ? 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
+              : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]',
+          ].join(' ')}
+        >
+          <PanelLeft className="h-4 w-4" />
+        </button>
+
         <label htmlFor="board-switcher" className="sr-only">
           Active board
         </label>
@@ -69,7 +88,7 @@ export function TopBar() {
           id="board-switcher"
           value={boardSelectValue}
           onChange={(e) => handleBoardSwitch(e.target.value)}
-          className="h-8 max-w-[260px] truncate rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 pr-7 text-[13px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors"
+          className="h-8 min-w-[110px] max-w-[165px] truncate rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 pr-6 text-[13px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors md:max-w-[260px] md:px-2.5 md:pr-7"
         >
           {projects.map((proj) => (
             <option key={proj.id} value={proj.id} className="bg-[#13171e] text-[#eef2f7]">
@@ -83,7 +102,7 @@ export function TopBar() {
       </div>
 
       {/* Center: Instant Local Filter Bar */}
-      <div className="relative flex min-w-[180px] max-w-[380px] flex-1 items-center">
+      <div className="relative flex min-w-[100px] max-w-[380px] flex-1 items-center">
         <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
         <input
           type="text"
@@ -91,7 +110,7 @@ export function TopBar() {
           onChange={(e) => void setFilter({ search: e.target.value })}
           placeholder="Filter by title, #number, repo, or label..."
           aria-label="Filter board issues"
-          className="h-8 w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] pl-8 pr-7 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors"
+          className="h-8 w-full min-w-0 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] pl-8 pr-7 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors"
         />
         {filter.search && (
           <button
@@ -106,7 +125,7 @@ export function TopBar() {
       </div>
 
       {/* Right: Display Mode Segmented Control, Sync Pill, Primary Action, Settings */}
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
         {/* Connected Segmented Toggle for Card Display Mode */}
         <div
           role="radiogroup"
@@ -152,12 +171,13 @@ export function TopBar() {
           type="button"
           onClick={() => void triggerSync()}
           disabled={isSyncing}
+          aria-label={isSyncing ? 'Syncing with GitHub' : 'Sync now with GitHub'}
           title={
             hasSyncError && syncStatus.message
               ? syncStatus.message
-              : 'Sync now with GitHub'
+              : `Sync now (${formatRelativeSync(syncStatus.lastSyncedAt)})`
           }
-          className="inline-flex h-8 items-center gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-60 ui-transition-colors"
+          className="inline-flex h-8 items-center gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-60 ui-transition-colors md:px-2.5"
         >
           <RefreshCw
             className={[
@@ -169,7 +189,7 @@ export function TopBar() {
                   : 'text-[var(--status-open)]',
             ].join(' ')}
           />
-          <span className="whitespace-nowrap">
+          <span className="hidden whitespace-nowrap md:inline">
             {isSyncing
               ? 'Syncing...'
               : hasSyncError
@@ -188,7 +208,9 @@ export function TopBar() {
         <button
           type="button"
           onClick={() => openCreateModal()}
-          className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)] ui-transition-colors"
+          aria-label="Create new issue"
+          title="New issue"
+          className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-2.5 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)] ui-transition-colors sm:px-3"
         >
           <Plus className="h-4 w-4 shrink-0" />
           <span className="hidden sm:inline">New issue</span>

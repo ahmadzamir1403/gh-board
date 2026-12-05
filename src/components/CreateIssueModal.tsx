@@ -1,8 +1,45 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import { Loader2, Plus, X } from 'lucide-react';
-import { useBoardStore } from '../store/boardStore';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+} from 'react';
+import { ImagePlus, Loader2, Plus, X } from 'lucide-react';
+import { fileToImageUpload } from '../lib/markdown';
+import { uploadIssueImage } from '../lib/tauri';
+import { extractErrorMessage, useBoardStore } from '../store/boardStore';
+import { MarkdownContent } from './MarkdownContent';
+
+function extractFirstImageFile(files: FileList | null | undefined): File | null {
+  if (!files || files.length === 0) return null;
+  for (let i = 0; i < files.length; i += 1) {
+    const file = files[i];
+    if (
+      file.type.startsWith('image/') ||
+      /\.(png|jpe?g|webp|gif)$/i.test(file.name)
+    ) {
+      return file;
+    }
+  }
+  return null;
+}
+
+function insertAtCursor(
+  textarea: HTMLTextAreaElement | null,
+  currentValue: string,
+  snippet: string,
+): string {
+  if (!textarea) {
+    return currentValue ? `${currentValue}${snippet}` : snippet.trimStart();
+  }
+  const start = textarea.selectionStart ?? currentValue.length;
+  const end = textarea.selectionEnd ?? currentValue.length;
+  return `${currentValue.slice(0, start)}${snippet}${currentValue.slice(end)}`;
+}
 
 export function CreateIssueModal() {
   const isOpen = useBoardStore((s) => s.isCreateModalOpen);
@@ -11,6 +48,7 @@ export function CreateIssueModal() {
   const filter = useBoardStore((s) => s.filter);
   const closeCreateModal = useBoardStore((s) => s.closeCreateModal);
   const createIssue = useBoardStore((s) => s.createIssue);
+  const pushToast = useBoardStore((s) => s.pushToast);
 
   const sortedColumns = useMemo(
     () => [...snapshot.columns].sort((a, b) => a.position - b.position),
@@ -54,6 +92,10 @@ export function CreateIssueModal() {
   const [assignees, setAssignees] = useState<string[]>([]);
   const [assigneeInput, setAssigneeInput] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
+  const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const bodyFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -108,6 +150,60 @@ export function CreateIssueModal() {
     setAssigneeInput('');
   };
 
+  const handleUploadImage = async (file: File | null) => {
+    if (!file || isUploadingImage) return;
+    const targetRepo = availableRepos.find((r) => r.id === repoId);
+    if (!targetRepo) {
+      pushToast({
+        kind: 'error',
+        title: 'Select a repository first',
+        message: 'Choose a repository before attaching an image.',
+      });
+      return;
+    }
+
+    setIsUploadingImage(true);
+    try {
+      const prepared = await fileToImageUpload(file);
+      const url = await uploadIssueImage(
+        targetRepo.fullName,
+        prepared.filename,
+        prepared.dataBase64,
+      );
+      const snippet = `\n![${prepared.filename}](${url})\n`;
+      setBody((prev) => insertAtCursor(bodyTextareaRef.current, prev, snippet));
+    } catch (err) {
+      pushToast({
+        kind: 'error',
+        title: 'Image upload failed',
+        message: extractErrorMessage(err, 'Unable to upload image to GitHub'),
+      });
+    } finally {
+      setIsUploadingImage(false);
+    }
+  };
+
+  const handleBodyPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const file = extractFirstImageFile(event.clipboardData?.files);
+    if (!file) return;
+    event.preventDefault();
+    void handleUploadImage(file);
+  };
+
+  const handleBodyDrop = (event: DragEvent<HTMLTextAreaElement>) => {
+    setIsDraggingImage(false);
+    const file = extractFirstImageFile(event.dataTransfer?.files);
+    if (!file) return;
+    event.preventDefault();
+    void handleUploadImage(file);
+  };
+
+  const handleFilePick = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0] ?? null;
+    event.target.value = '';
+    void handleUploadImage(file);
+  };
+
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     const trimmedTitle = title.trim();
@@ -138,11 +234,11 @@ export function CreateIssueModal() {
       role="dialog"
       aria-modal="true"
       aria-labelledby="create-issue-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 sm:p-4"
       onClick={closeCreateModal}
     >
       <div
-        className="workspace-glass flex max-h-[88vh] w-full max-w-[600px] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] shadow-2xl"
+        className="workspace-glass flex max-h-[88vh] w-full max-w-[min(600px,calc(100vw-24px))] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
@@ -272,20 +368,59 @@ export function CreateIssueModal() {
               </div>
 
               {bodyTab === 'write' ? (
-                <textarea
-                  id="create-issue-body"
-                  value={body}
-                  onChange={(e) => setBody(e.target.value)}
-                  rows={6}
-                  placeholder="Add context, reproduction steps, or a Markdown checklist..."
-                  className="w-full resize-y rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 font-mono text-[13px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors"
-                />
+                <div className="space-y-2">
+                  <input
+                    ref={bodyFileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    onChange={handleFilePick}
+                    className="hidden"
+                    aria-label="Attach image to new issue"
+                  />
+                  <textarea
+                    ref={bodyTextareaRef}
+                    id="create-issue-body"
+                    value={body}
+                    onChange={(e) => setBody(e.target.value)}
+                    onPaste={handleBodyPaste}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDraggingImage(true);
+                    }}
+                    onDragLeave={() => setIsDraggingImage(false)}
+                    onDrop={handleBodyDrop}
+                    rows={6}
+                    placeholder="Add context, checklist, or paste / drop an image..."
+                    className={[
+                      'w-full resize-y rounded-md border bg-[var(--bg-surface)] p-2.5 font-mono text-[13px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors',
+                      isDraggingImage
+                        ? 'border-[var(--accent)] bg-[var(--accent-subtle)]'
+                        : 'border-[var(--border-default)]',
+                    ].join(' ')}
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => bodyFileInputRef.current?.click()}
+                      disabled={isUploadingImage || !repoId}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50 ui-transition-colors"
+                    >
+                      {isUploadingImage ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-hover)]" />
+                      ) : (
+                        <ImagePlus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                      )}
+                      <span>{isUploadingImage ? 'Uploading...' : 'Attach image'}</span>
+                    </button>
+                    <span className="text-[13px] text-[var(--text-muted)]">
+                      Paste or drop PNG, JPG, WebP, GIF
+                    </span>
+                  </div>
+                </div>
               ) : (
                 <div className="min-h-[144px] rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-3">
                   {body.trim() ? (
-                    <div className="gh-markdown">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{body}</ReactMarkdown>
-                    </div>
+                    <MarkdownContent content={body} />
                   ) : (
                     <p className="text-[13px] text-[var(--text-muted)]">Nothing to preview yet.</p>
                   )}

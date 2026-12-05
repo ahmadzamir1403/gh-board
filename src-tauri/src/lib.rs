@@ -71,6 +71,8 @@ pub fn run() {
             commands::issues::create_issue,
             commands::issues::update_issue,
             commands::issues::add_issue_comment,
+            commands::issues::proxy_github_image,
+            commands::issues::upload_issue_image,
             commands::board::trigger_manual_sync,
             commands::board::get_recently_closed_issues,
         ])

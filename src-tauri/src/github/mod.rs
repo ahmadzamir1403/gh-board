@@ -37,6 +37,7 @@ pub enum ConditionalResponse<T> {
 #[derive(Clone)]
 pub struct GitHubClient {
     http: Client,
+    no_redirect_http: Client,
     rate_limit: Arc<RwLock<RateLimitInfo>>,
 }
 
@@ -54,14 +55,29 @@ impl GitHubClient {
             .timeout(Duration::from_secs(30))
             .build()?;
 
+        let mut media_headers = HeaderMap::new();
+        media_headers.insert(USER_AGENT, HeaderValue::from_static(APP_USER_AGENT));
+
+        let no_redirect_http = Client::builder()
+            .default_headers(media_headers)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()?;
+
         Ok(Self {
             http,
+            no_redirect_http,
             rate_limit: Arc::new(RwLock::new(RateLimitInfo::default())),
         })
     }
 
     pub fn http(&self) -> &Client {
         &self.http
+    }
+
+    /// HTTP client with automatic redirects disabled for safe manual hop-by-hop image proxying.
+    pub fn no_redirect_http(&self) -> &Client {
+        &self.no_redirect_http
     }
 
     pub fn rate_limit(&self) -> RateLimitInfo {

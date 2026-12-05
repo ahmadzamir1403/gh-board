@@ -207,7 +207,7 @@ export function QuickFilterBar() {
   return (
     <section
       aria-label="Quick filters"
-      className="workspace-glass relative z-20 flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-1.5"
+      className="workspace-glass relative z-20 flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-1.5 sm:px-4"
     >
       {/* Left: Scrollable Single-Row Label Toggles + More Labels Dropdown */}
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -329,7 +329,7 @@ export function QuickFilterBar() {
           value={filter.assignee ?? ''}
           onChange={(e) => void setAssigneeFilter(e.target.value || null)}
           className={[
-            'h-7 max-w-[164px] truncate rounded-md border bg-[var(--bg-surface)] px-2 pr-6 text-[13px] hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors',
+            'h-7 max-w-[116px] truncate rounded-md border bg-[var(--bg-surface)] px-2 pr-6 text-[13px] hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors sm:max-w-[164px]',
             filter.assignee
               ? 'border-[var(--accent-border)] font-medium text-[var(--text-primary)]'
               : 'border-[var(--border-default)] text-[var(--text-secondary)]',
@@ -472,7 +472,7 @@ export function QuickFilterBar() {
           </button>
         )}
 
-        <span className="tabular-nums whitespace-nowrap border-l border-[var(--border-subtle)] pl-2.5 text-[13px] text-[var(--text-muted)]">
+        <span className="hidden tabular-nums whitespace-nowrap border-l border-[var(--border-subtle)] pl-2.5 text-[13px] text-[var(--text-muted)] md:inline">
           {snapshot.issues.length} {snapshot.issues.length === 1 ? 'issue' : 'issues'}
         </span>
       </div>

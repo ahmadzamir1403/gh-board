@@ -22,13 +22,13 @@ export function PinnedBar() {
       ref={setNodeRef}
       aria-label="Pinned issues dropzone"
       className={[
-        'workspace-glass shrink-0 border-b px-4 py-2.5 ui-transition-colors',
+        'workspace-glass shrink-0 border-b px-3 py-2 ui-transition-colors sm:px-4 sm:py-2.5',
         isOver
           ? 'border-[var(--accent-border)] bg-[var(--accent-subtle)]'
           : 'border-[var(--border-subtle)] bg-[var(--bg-sidebar)]',
       ].join(' ')}
     >
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 min-w-0">
         <div
           className={[
             'flex items-center gap-2 text-[13px] ui-transition-colors',
@@ -49,7 +49,7 @@ export function PinnedBar() {
         </div>
 
         {pinnedIssues.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 pl-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:pl-1">
             {pinnedIssues.map((issue) => {
               const isSelected = selectedIssueId === issue.id;
               const repoShort = issue.repoFullName.split('/')[1] ?? issue.repoFullName;
@@ -58,7 +58,7 @@ export function PinnedBar() {
                 <div
                   key={issue.id}
                   className={[
-                    'group inline-flex max-w-[300px] items-center rounded-md border text-[13px] ui-transition-colors',
+                    'group inline-flex max-w-[min(300px,calc(100vw-48px))] items-center rounded-md border text-[13px] ui-transition-colors',
                     isSelected
                       ? 'border-[var(--accent-border)] bg-[var(--accent-subtle)] text-[var(--text-primary)]'
                       : 'border-[var(--border-default)] bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]',

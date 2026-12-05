@@ -106,6 +106,63 @@ function saveFilterPresets(presets: FilterPreset[]): void {
 }
 
 const UI_FOLDERS_STORAGE_KEY = 'gh-board:ui-folders:v1';
+const LAYOUT_STORAGE_KEY = 'gh-board:layout:v1';
+
+interface LayoutState {
+  isSidebarOpen: boolean;
+  sidebarWidth: number;
+  inspectorWidth: number;
+}
+
+const DEFAULT_LAYOUT: LayoutState = {
+  isSidebarOpen: true,
+  sidebarWidth: 248,
+  inspectorWidth: 460,
+};
+
+function clampSidebarWidth(width: number): number {
+  if (!Number.isFinite(width)) return DEFAULT_LAYOUT.sidebarWidth;
+  return Math.min(360, Math.max(190, Math.round(width)));
+}
+
+function clampInspectorWidth(width: number): number {
+  if (!Number.isFinite(width)) return DEFAULT_LAYOUT.inspectorWidth;
+  return Math.min(760, Math.max(340, Math.round(width)));
+}
+
+function loadLayoutState(): LayoutState {
+  if (typeof window === 'undefined') return { ...DEFAULT_LAYOUT };
+  try {
+    const raw = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_LAYOUT };
+    const parsed = JSON.parse(raw) as Partial<LayoutState>;
+    return {
+      isSidebarOpen:
+        typeof parsed.isSidebarOpen === 'boolean'
+          ? parsed.isSidebarOpen
+          : DEFAULT_LAYOUT.isSidebarOpen,
+      sidebarWidth:
+        typeof parsed.sidebarWidth === 'number'
+          ? clampSidebarWidth(parsed.sidebarWidth)
+          : DEFAULT_LAYOUT.sidebarWidth,
+      inspectorWidth:
+        typeof parsed.inspectorWidth === 'number'
+          ? clampInspectorWidth(parsed.inspectorWidth)
+          : DEFAULT_LAYOUT.inspectorWidth,
+    };
+  } catch {
+    return { ...DEFAULT_LAYOUT };
+  }
+}
+
+function saveLayoutState(state: LayoutState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota or private-mode failures
+  }
+}
 
 interface UiFoldersState {
   collapsedOrgs: Record<string, boolean>;
@@ -155,8 +212,10 @@ function saveUiFoldersState(state: UiFoldersState): void {
 
 const initialFolders = loadUiFoldersState();
 const initialFilterPresets = loadFilterPresets();
+const initialLayout = loadLayoutState();
 
 let listenersAttached = false;
+let hasLoadedClosedOnce = false;
 let toastSeq = 0;
 const toastTimers = new Map<string, number>();
 
@@ -180,6 +239,9 @@ export interface BoardStoreState {
   isSettingsModalOpen: boolean;
   isCommandPaletteOpen: boolean;
   isClosedDrawerOpen: boolean;
+  isSidebarOpen: boolean;
+  sidebarWidth: number;
+  inspectorWidth: number;
   closedIssues: Issue[];
   isLoadingClosed: boolean;
   filterPresets: FilterPreset[];
@@ -214,6 +276,10 @@ export interface BoardStoreState {
   closeClosedDrawer: () => void;
   refreshClosedIssues: () => Promise<void>;
   reopenIssue: (issueId: string) => Promise<void>;
+  toggleSidebar: () => void;
+  setSidebarOpen: (open: boolean) => void;
+  setSidebarWidth: (width: number) => void;
+  setInspectorWidth: (width: number) => void;
   toggleRepoFilter: (repoId: string) => Promise<void>;
   toggleRepoHidden: (repoId: string) => Promise<void>;
   toggleOrgCollapsed: (owner: string) => void;
@@ -262,6 +328,9 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   isSettingsModalOpen: false,
   isCommandPaletteOpen: false,
   isClosedDrawerOpen: false,
+  isSidebarOpen: initialLayout.isSidebarOpen,
+  sidebarWidth: initialLayout.sidebarWidth,
+  inspectorWidth: initialLayout.inspectorWidth,
   closedIssues: [],
   isLoadingClosed: false,
   filterPresets: initialFilterPresets,
@@ -368,6 +437,9 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       if (auth.authenticated && snapshot.repositories.length === 0) {
         void get().refreshRemoteCatalog();
       }
+      if (auth.authenticated || get().isDemoMode) {
+        void get().refreshClosedIssues();
+      }
     } catch (err) {
       const message = extractErrorMessage(err, 'Unable to load workspace snapshot');
       get().pushToast({
@@ -391,7 +463,15 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         }));
         if (!wasAuthenticated && auth.authenticated) {
           void get().refreshRemoteCatalog();
+          void get().refreshClosedIssues();
         }
+      } else if (
+        (get().auth.authenticated || get().isDemoMode) &&
+        !hasLoadedClosedOnce &&
+        get().closedIssues.length === 0 &&
+        !get().isLoadingClosed
+      ) {
+        void get().refreshClosedIssues();
       }
       const selectedId = get().selectedIssueId;
       if (selectedId) {
@@ -633,6 +713,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   },
 
   refreshClosedIssues: async () => {
+    hasLoadedClosedOnce = true;
     set({ isLoadingClosed: true });
     try {
       const closedIssues = await api.getRecentlyClosedIssues(
@@ -658,6 +739,56 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       closedIssues: state.closedIssues.filter((i) => i.id !== issueId),
     }));
     await get().refreshSnapshot();
+  },
+
+  toggleSidebar: () => {
+    set((state) => {
+      const isSidebarOpen = !state.isSidebarOpen;
+      saveLayoutState({
+        isSidebarOpen,
+        sidebarWidth: state.sidebarWidth,
+        inspectorWidth: state.inspectorWidth,
+      });
+      return { isSidebarOpen };
+    });
+  },
+
+  setSidebarOpen: (open) => {
+    set((state) => {
+      if (state.isSidebarOpen === open) return state;
+      saveLayoutState({
+        isSidebarOpen: open,
+        sidebarWidth: state.sidebarWidth,
+        inspectorWidth: state.inspectorWidth,
+      });
+      return { isSidebarOpen: open };
+    });
+  },
+
+  setSidebarWidth: (width) => {
+    const clamped = clampSidebarWidth(width);
+    set((state) => {
+      if (state.sidebarWidth === clamped) return state;
+      saveLayoutState({
+        isSidebarOpen: state.isSidebarOpen,
+        sidebarWidth: clamped,
+        inspectorWidth: state.inspectorWidth,
+      });
+      return { sidebarWidth: clamped };
+    });
+  },
+
+  setInspectorWidth: (width) => {
+    const clamped = clampInspectorWidth(width);
+    set((state) => {
+      if (state.inspectorWidth === clamped) return state;
+      saveLayoutState({
+        isSidebarOpen: state.isSidebarOpen,
+        sidebarWidth: state.sidebarWidth,
+        inspectorWidth: clamped,
+      });
+      return { inspectorWidth: clamped };
+    });
   },
 
   toggleRepoFilter: async (repoId) => {
@@ -940,6 +1071,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     const prevSnapshot = get().snapshot;
     const prevSelectedId = get().selectedIssueId;
     const prevDetail = get().selectedIssueDetail;
+    const prevClosedIssues = get().closedIssues;
     const targetIssue = prevSnapshot.issues.find((i) => i.id === issueId);
 
     set({ pendingCloseIssueId: null });
@@ -949,6 +1081,16 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       targetIssue.isPinned || prevSnapshot.pinnedIssueIds.includes(issueId);
     const includeClosed = Boolean(get().filter.includeClosed);
     const nowIso = new Date().toISOString();
+    const closedCopy: Issue = {
+      ...targetIssue,
+      state: 'CLOSED',
+      isPinned: false,
+      updatedAt: nowIso,
+    };
+    const nextClosedIssues = [
+      closedCopy,
+      ...prevClosedIssues.filter((i) => i.id !== issueId),
+    ];
 
     try {
       if (closingComment && closingComment.trim().length > 0) {
@@ -964,12 +1106,13 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
             issues: nextIssues,
             pinnedIssueIds: nextPinned,
           },
+          closedIssues: nextClosedIssues,
           selectedIssueId: prevSelectedId === issueId ? null : prevSelectedId,
           selectedIssueDetail: prevSelectedId === issueId ? null : prevDetail,
         });
       } else {
         const nextIssues = prevSnapshot.issues.map((i) =>
-          i.id === issueId ? { ...i, state: 'CLOSED' as const, updatedAt: nowIso } : i,
+          i.id === issueId ? closedCopy : i,
         );
         const updatedTarget = nextIssues.find((i) => i.id === issueId);
         set({
@@ -977,6 +1120,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
             ...prevSnapshot,
             issues: nextIssues,
           },
+          closedIssues: nextClosedIssues,
           selectedIssueDetail:
             prevDetail && prevDetail.issue.id === issueId && updatedTarget
               ? { ...prevDetail, issue: updatedTarget }
@@ -996,6 +1140,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     } catch (err) {
       set({
         snapshot: prevSnapshot,
+        closedIssues: prevClosedIssues,
         selectedIssueId: prevSelectedId,
         selectedIssueDetail: prevDetail,
       });
@@ -1115,6 +1260,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     try {
       const report = await api.triggerManualSync();
       await get().refreshSnapshot();
+      void get().refreshClosedIssues();
       return report;
     } catch (err) {
       const message = extractErrorMessage(err, 'Manual sync failed');
@@ -1171,6 +1317,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       const auth = await api.authImportGhCli();
       set({ auth, deviceCodePrompt: null });
       await get().refreshRemoteCatalog();
+      void get().refreshClosedIssues();
       get().pushToast({
         kind: 'success',
         title: 'Imported GitHub CLI token',
@@ -1189,6 +1336,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       const auth = await api.authSetPat(token);
       set({ auth, deviceCodePrompt: null });
       await get().refreshRemoteCatalog();
+      void get().refreshClosedIssues();
       get().pushToast({
         kind: 'success',
         title: 'Personal Access Token saved',
@@ -1222,6 +1370,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   logoutAuth: async () => {
     try {
       await api.authLogout();
+      hasLoadedClosedOnce = false;
       set({
         auth: {
           authenticated: false,
@@ -1230,6 +1379,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
           avatarUrl: null,
           scopes: [],
         },
+        closedIssues: [],
         deviceCodePrompt: null,
       });
       await get().refreshSnapshot();

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { CommandPalette } from './components/CommandPalette';
 import { CreateIssueModal } from './components/CreateIssueModal';
 import { IssueInspector } from './components/IssueInspector';
@@ -24,6 +24,16 @@ export function App() {
   const isCommandPaletteOpen = useBoardStore((s) => s.isCommandPaletteOpen);
   const openCommandPalette = useBoardStore((s) => s.openCommandPalette);
   const closeCommandPalette = useBoardStore((s) => s.closeCommandPalette);
+  const isSidebarOpen = useBoardStore((s) => s.isSidebarOpen);
+  const setSidebarOpen = useBoardStore((s) => s.setSidebarOpen);
+  const sidebarWidth = useBoardStore((s) => s.sidebarWidth);
+  const setSidebarWidth = useBoardStore((s) => s.setSidebarWidth);
+
+  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 960 : false,
+  );
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+  const wasCompactRef = useRef(isCompactViewport);
 
   const resolvedBgUrl = resolveBackgroundUrl(
     appearance.backgroundPreset,
@@ -33,6 +43,65 @@ export function App() {
   useEffect(() => {
     void init();
   }, [init]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (window.innerWidth < 960) {
+      setSidebarOpen(false);
+    }
+
+    const handleResize = () => {
+      const compact = window.innerWidth < 960;
+      setIsCompactViewport(compact);
+      if (compact && !wasCompactRef.current) {
+        setSidebarOpen(false);
+      }
+      wasCompactRef.current = compact;
+    };
+
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [setSidebarOpen]);
+
+  useEffect(() => {
+    if (!isCompactViewport || !isSidebarOpen) return;
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSidebarOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [isCompactViewport, isSidebarOpen, setSidebarOpen]);
+
+  const handleSidebarResizeStart = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      const startX = event.clientX;
+      const startWidth = sidebarWidth;
+      setIsResizingSidebar(true);
+      const prevCursor = document.body.style.cursor;
+      const prevSelect = document.body.style.userSelect;
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      const handleMouseMove = (moveEvent: MouseEvent) => {
+        setSidebarWidth(startWidth + (moveEvent.clientX - startX));
+      };
+
+      const handleMouseUp = () => {
+        setIsResizingSidebar(false);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevSelect;
+        window.removeEventListener('mousemove', handleMouseMove);
+        window.removeEventListener('mouseup', handleMouseUp);
+      };
+
+      window.addEventListener('mousemove', handleMouseMove);
+      window.addEventListener('mouseup', handleMouseUp);
+    },
+    [sidebarWidth, setSidebarWidth],
+  );
 
   useEffect(() => {
     document.documentElement.dataset.theme = appearance.theme;
@@ -133,7 +202,51 @@ export function App() {
       )}
 
       <div className="relative z-10 flex h-full w-full min-w-0 overflow-hidden">
-        <Sidebar />
+        {!isCompactViewport && isSidebarOpen && (
+          <div className="relative flex h-full shrink-0">
+            <Sidebar />
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize sidebar"
+              tabIndex={0}
+              onMouseDown={handleSidebarResizeStart}
+              onDoubleClick={() => setSidebarWidth(248)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft') {
+                  e.preventDefault();
+                  setSidebarWidth(sidebarWidth - 16);
+                } else if (e.key === 'ArrowRight') {
+                  e.preventDefault();
+                  setSidebarWidth(sidebarWidth + 16);
+                }
+              }}
+              title="Drag to resize sidebar (double-click to reset)"
+              className={[
+                'absolute top-0 right-0 z-20 h-full w-1 cursor-col-resize ui-transition-colors focus:outline-none',
+                isResizingSidebar
+                  ? 'bg-[var(--accent)]'
+                  : 'bg-transparent hover:bg-[var(--accent-border)] focus:bg-[var(--accent-border)]',
+              ].join(' ')}
+            />
+          </div>
+        )}
+
+        {isCompactViewport && isSidebarOpen && (
+          <>
+            <div
+              aria-hidden="true"
+              onClick={() => setSidebarOpen(false)}
+              className="fixed inset-0 z-30 bg-black/55"
+            />
+            <div className="fixed inset-y-0 left-0 z-40 flex h-full shadow-2xl">
+              <Sidebar
+                isOverlay
+                onCloseOverlay={() => setSidebarOpen(false)}
+              />
+            </div>
+          </>
+        )}
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <TopBar />

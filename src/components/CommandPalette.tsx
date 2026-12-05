@@ -411,12 +411,12 @@ export function CommandPalette() {
       role="dialog"
       aria-modal="true"
       aria-label="Command palette"
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 px-4 pt-[12vh]"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 px-3 pt-[12vh] sm:px-4"
       onClick={closeCommandPalette}
       onKeyDown={handleKeyDown}
     >
       <div
-        className="workspace-glass flex max-h-[70vh] w-full max-w-[600px] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] shadow-2xl"
+        className="workspace-glass flex max-h-[70vh] w-full max-w-[min(600px,calc(100vw-24px))] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Search Input */}

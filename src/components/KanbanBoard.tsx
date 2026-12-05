@@ -127,8 +127,8 @@ export function KanbanBoard() {
         <PinnedBar />
         <QuickFilterBar />
 
-        <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden px-4 py-3.5">
-          <div className="flex h-full min-w-max gap-3.5">
+        <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden px-3 py-3 sm:px-4 sm:py-3.5">
+          <div className="flex h-full min-w-full gap-3.5">
             {sortedColumns.map((column) => (
               <KanbanColumn
                 key={column.id}

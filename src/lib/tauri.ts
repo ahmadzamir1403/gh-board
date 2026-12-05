@@ -597,6 +597,39 @@ export async function openExternalUrl(url: string): Promise<void> {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+export async function proxyGithubImage(url: string): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>('proxy_github_image', { url });
+  }
+  return url;
+}
+
+export async function uploadIssueImage(
+  repoFullName: string,
+  filename: string,
+  dataBase64: string,
+): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>('upload_issue_image', {
+      repoFullName,
+      filename,
+      dataBase64,
+    });
+  }
+  const cleanBase64 = dataBase64.includes('base64,')
+    ? dataBase64.slice(dataBase64.indexOf('base64,') + 'base64,'.length)
+    : dataBase64;
+  const lower = filename.toLowerCase();
+  const mime = lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+    ? 'image/jpeg'
+    : lower.endsWith('.webp')
+      ? 'image/webp'
+      : lower.endsWith('.gif')
+        ? 'image/gif'
+        : 'image/png';
+  return `data:${mime};base64,${cleanBase64}`;
+}
+
 // Local helper for toggling repo visibility in browser preview mode
 export function setMockRepoHidden(repoId: string, isHidden: boolean): void {
   if (isTauriRuntime()) return;

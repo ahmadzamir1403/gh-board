@@ -16,8 +16,8 @@
         "title": "gh-board",
         "width": 1440,
         "height": 900,
-        "minWidth": 1024,
-        "minHeight": 640,
+        "minWidth": 520,
+        "minHeight": 460,
         "resizable": true,
         "decorations": true,
         "backgroundColor": "#0d1117"

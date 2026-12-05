@@ -73,7 +73,7 @@ export function ClosedIssuesDrawer() {
   return (
     <aside
       aria-label="Recently closed issues"
-      className="workspace-glass absolute inset-y-0 right-0 z-30 flex h-full w-[440px] max-w-[92vw] flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)] shadow-2xl"
+      className="workspace-glass absolute inset-y-0 right-0 z-30 flex h-full w-full max-w-[min(440px,calc(100vw-24px))] flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)] shadow-2xl"
     >
       {/* Drawer Header */}
       <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">

@@ -228,3 +228,28 @@ pub async fn add_issue_comment(
     let _ = app.emit("board:updated", ());
     Ok(optimistic_comment)
 }
+
+#[tauri::command]
+pub async fn proxy_github_image(state: State<'_, AppState>, url: String) -> AppResult<String> {
+    let token = auth::get_token().ok().flatten();
+    state
+        .github
+        .proxy_github_image(token.as_deref(), &url)
+        .await
+}
+
+#[tauri::command]
+pub async fn upload_issue_image(
+    state: State<'_, AppState>,
+    repo_full_name: String,
+    filename: String,
+    data_base64: String,
+) -> AppResult<String> {
+    let token = auth::get_token()?.ok_or_else(|| {
+        AppError::Auth("Sign in to GitHub before uploading images.".to_string())
+    })?;
+    state
+        .github
+        .upload_issue_image(&token, &repo_full_name, &filename, &data_base64)
+        .await
+}

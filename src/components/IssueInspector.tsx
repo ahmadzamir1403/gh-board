@@ -1,6 +1,15 @@
-import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   Check,
   CheckCircle2,
@@ -11,6 +20,7 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
+  ImagePlus,
   Loader2,
   Pencil,
   Pin,
@@ -19,8 +29,11 @@ import {
   Send,
   X,
 } from 'lucide-react';
+import { fileToImageUpload } from '../lib/markdown';
+import { uploadIssueImage } from '../lib/tauri';
 import type { IssueState, LinkedPr } from '../lib/types';
-import { useBoardStore } from '../store/boardStore';
+import { extractErrorMessage, useBoardStore } from '../store/boardStore';
+import { MarkdownContent } from './MarkdownContent';
 
 function formatRelativeTime(iso: string): string {
   const diffMs = Date.now() - new Date(iso).getTime();
@@ -71,11 +84,40 @@ function getPrVisual(state: LinkedPr['state']) {
   }
 }
 
+function extractFirstImageFile(files: FileList | null | undefined): File | null {
+  if (!files || files.length === 0) return null;
+  for (let i = 0; i < files.length; i += 1) {
+    const file = files[i];
+    if (
+      file.type.startsWith('image/') ||
+      /\.(png|jpe?g|webp|gif)$/i.test(file.name)
+    ) {
+      return file;
+    }
+  }
+  return null;
+}
+
+function insertAtCursor(
+  textarea: HTMLTextAreaElement | null,
+  currentValue: string,
+  snippet: string,
+): string {
+  if (!textarea) {
+    return currentValue ? `${currentValue}${snippet}` : snippet.trimStart();
+  }
+  const start = textarea.selectionStart ?? currentValue.length;
+  const end = textarea.selectionEnd ?? currentValue.length;
+  return `${currentValue.slice(0, start)}${snippet}${currentValue.slice(end)}`;
+}
+
 export function IssueInspector() {
   const snapshot = useBoardStore((s) => s.snapshot);
   const selectedIssueId = useBoardStore((s) => s.selectedIssueId);
   const selectedIssueDetail = useBoardStore((s) => s.selectedIssueDetail);
   const isLoadingDetail = useBoardStore((s) => s.isLoadingDetail);
+  const inspectorWidth = useBoardStore((s) => s.inspectorWidth);
+  const setInspectorWidth = useBoardStore((s) => s.setInspectorWidth);
   const selectIssue = useBoardStore((s) => s.selectIssue);
   const moveIssue = useBoardStore((s) => s.moveIssue);
   const pinIssue = useBoardStore((s) => s.pinIssue);
@@ -83,6 +125,20 @@ export function IssueInspector() {
   const updateIssue = useBoardStore((s) => s.updateIssue);
   const requestCloseIssue = useBoardStore((s) => s.requestCloseIssue);
   const addComment = useBoardStore((s) => s.addComment);
+  const pushToast = useBoardStore((s) => s.pushToast);
+
+  const [isNarrow, setIsNarrow] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.innerWidth < 1100,
+  );
+  const [isResizing, setIsResizing] = useState(false);
+
+  useEffect(() => {
+    const handleResize = () => {
+      setIsNarrow(window.innerWidth < 1100);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   const issue = useMemo(() => {
     if (!selectedIssueId) return null;
@@ -113,6 +169,16 @@ export function IssueInspector() {
   const [bodyMode, setBodyMode] = useState<'preview' | 'edit'>('preview');
   const [draftBody, setDraftBody] = useState('');
   const [isSavingBody, setIsSavingBody] = useState(false);
+  const [isUploadingBodyImage, setIsUploadingBodyImage] = useState(false);
+  const [isDraggingBodyImage, setIsDraggingBodyImage] = useState(false);
+  const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const bodyFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Comment image upload state
+  const [isUploadingCommentImage, setIsUploadingCommentImage] = useState(false);
+  const [isDraggingCommentImage, setIsDraggingCommentImage] = useState(false);
+  const commentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const commentFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Labels & assignees inline inputs
   const [newLabelName, setNewLabelName] = useState('');
@@ -272,6 +338,102 @@ export function IssueInspector() {
     }
   };
 
+  const handleUploadImage = async (file: File | null, target: 'body' | 'comment') => {
+    if (!file) return;
+    if (target === 'body' && isUploadingBodyImage) return;
+    if (target === 'comment' && isUploadingCommentImage) return;
+
+    if (target === 'body') {
+      setIsUploadingBodyImage(true);
+    } else {
+      setIsUploadingCommentImage(true);
+    }
+
+    try {
+      const prepared = await fileToImageUpload(file);
+      const url = await uploadIssueImage(
+        issue.repoFullName,
+        prepared.filename,
+        prepared.dataBase64,
+      );
+      const markdownImage = `\n![${prepared.filename}](${url})\n`;
+      if (target === 'body') {
+        setDraftBody((prev) =>
+          insertAtCursor(bodyTextareaRef.current, prev, markdownImage),
+        );
+      } else {
+        setCommentBody((prev) =>
+          insertAtCursor(commentTextareaRef.current, prev, markdownImage),
+        );
+      }
+    } catch (err) {
+      pushToast({
+        kind: 'error',
+        title: 'Image upload failed',
+        message: extractErrorMessage(err, 'Unable to upload image to GitHub'),
+      });
+    } finally {
+      if (target === 'body') {
+        setIsUploadingBodyImage(false);
+      } else {
+        setIsUploadingCommentImage(false);
+      }
+    }
+  };
+
+  const handleTextareaPaste = (
+    event: ClipboardEvent<HTMLTextAreaElement>,
+    target: 'body' | 'comment',
+  ) => {
+    const file = extractFirstImageFile(event.clipboardData?.files);
+    if (!file) return;
+    event.preventDefault();
+    void handleUploadImage(file, target);
+  };
+
+  const handleTextareaDrop = (
+    event: DragEvent<HTMLTextAreaElement>,
+    target: 'body' | 'comment',
+  ) => {
+    const file = extractFirstImageFile(event.dataTransfer?.files);
+    if (target === 'body') setIsDraggingBodyImage(false);
+    if (target === 'comment') setIsDraggingCommentImage(false);
+    if (!file) return;
+    event.preventDefault();
+    void handleUploadImage(file, target);
+  };
+
+  const handleFilePick = (
+    event: ChangeEvent<HTMLInputElement>,
+    target: 'body' | 'comment',
+  ) => {
+    const file = event.target.files?.[0] ?? null;
+    event.target.value = '';
+    void handleUploadImage(file, target);
+  };
+
+  const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (isNarrow) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = inspectorWidth;
+    setIsResizing(true);
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      const delta = startX - moveEvent.clientX;
+      setInspectorWidth(startWidth + delta);
+    };
+
+    const handlePointerUp = () => {
+      setIsResizing(false);
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+  };
+
   const resolvedSubIssues = issue.subIssues.map((sub) => ({
     ...sub,
     resolvedState: subIssueOverrides[sub.id] ?? sub.state,
@@ -285,10 +447,42 @@ export function IssueInspector() {
       : 0;
 
   return (
-    <aside
-      aria-label={`Issue #${issue.number} inspector`}
-      className="workspace-glass flex h-full w-[460px] max-w-[92vw] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)] max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-30 max-lg:shadow-2xl"
-    >
+    <>
+      {isNarrow && (
+        <div
+          aria-hidden="true"
+          onClick={() => void selectIssue(null)}
+          className="fixed inset-0 z-30 bg-black/50"
+        />
+      )}
+
+      <aside
+        aria-label={`Issue #${issue.number} inspector`}
+        style={!isNarrow ? { width: inspectorWidth } : undefined}
+        className={[
+          'workspace-glass relative flex h-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)]',
+          isNarrow
+            ? 'fixed inset-y-0 right-0 z-40 w-full max-w-[520px] shadow-2xl'
+            : '',
+        ].join(' ')}
+      >
+        {/* Left-edge Resize Handle (wide desktop dock) */}
+        {!isNarrow && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize issue inspector"
+            title="Drag to resize inspector (double-click to reset)"
+            onPointerDown={handleResizePointerDown}
+            onDoubleClick={() => setInspectorWidth(460)}
+            className={[
+              'absolute inset-y-0 -left-0.5 z-20 w-1.5 cursor-col-resize ui-transition-colors',
+              isResizing
+                ? 'bg-[var(--accent)]'
+                : 'bg-transparent hover:bg-[var(--accent-border)]',
+            ].join(' ')}
+          />
+        )}
       {/* Inspector Header */}
       <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
         <div className="flex min-w-0 items-center gap-2 text-[13px]">
@@ -653,9 +847,7 @@ export function IssueInspector() {
 
           {bodyMode === 'preview' ? (
             issue.body.trim() ? (
-              <div className="gh-markdown">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{issue.body}</ReactMarkdown>
-              </div>
+              <MarkdownContent content={issue.body} />
             ) : (
               <p className="text-[13px] text-[var(--text-muted)]">
                 No description provided. Switch to Edit to add context or a checklist.
@@ -663,34 +855,71 @@ export function IssueInspector() {
             )
           ) : (
             <div className="space-y-2">
+              <input
+                ref={bodyFileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                onChange={(e) => handleFilePick(e, 'body')}
+                className="hidden"
+                aria-label="Attach image to description"
+              />
               <textarea
+                ref={bodyTextareaRef}
                 value={draftBody}
                 onChange={(e) => setDraftBody(e.target.value)}
+                onPaste={(e) => handleTextareaPaste(e, 'body')}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDraggingBodyImage(true);
+                }}
+                onDragLeave={() => setIsDraggingBodyImage(false)}
+                onDrop={(e) => handleTextareaDrop(e, 'body')}
                 rows={8}
-                placeholder="Write Markdown description..."
+                placeholder="Write Markdown description, or paste / drop an image..."
                 aria-label="Issue Markdown body"
-                className="w-full resize-y rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 font-mono text-[13px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors"
+                className={[
+                  'w-full resize-y rounded-md border bg-[var(--bg-surface)] p-2.5 font-mono text-[13px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors',
+                  isDraggingBodyImage
+                    ? 'border-[var(--accent)] bg-[var(--accent-subtle)]'
+                    : 'border-[var(--border-default)]',
+                ].join(' ')}
               />
-              <div className="flex items-center justify-end gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setDraftBody(issue.body);
-                    setBodyMode('preview');
-                  }}
-                  className="inline-flex h-8 items-center rounded-md px-3 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] ui-transition-colors"
+                  onClick={() => bodyFileInputRef.current?.click()}
+                  disabled={isUploadingBodyImage}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50 ui-transition-colors"
                 >
-                  Cancel
+                  {isUploadingBodyImage ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-hover)]" />
+                  ) : (
+                    <ImagePlus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  )}
+                  <span>{isUploadingBodyImage ? 'Uploading...' : 'Attach image'}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void handleSaveBody()}
-                  disabled={isSavingBody}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-60 ui-transition-colors"
-                >
-                  {isSavingBody && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  <span>Save changes</span>
-                </button>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftBody(issue.body);
+                      setBodyMode('preview');
+                    }}
+                    className="inline-flex h-8 items-center rounded-md px-3 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] ui-transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveBody()}
+                    disabled={isSavingBody || isUploadingBodyImage}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-60 ui-transition-colors"
+                  >
+                    {isSavingBody && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    <span>Save changes</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -841,9 +1070,7 @@ export function IssueInspector() {
                       {formatRelativeTime(comment.createdAt)}
                     </span>
                   </div>
-                  <div className="gh-markdown">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{comment.body}</ReactMarkdown>
-                  </div>
+                  <MarkdownContent content={comment.body} />
                 </article>
               ))}
             </div>
@@ -856,9 +1083,25 @@ export function IssueInspector() {
         onSubmit={(e) => void handleSubmitComment(e)}
         className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3"
       >
+        <input
+          ref={commentFileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          onChange={(e) => handleFilePick(e, 'comment')}
+          className="hidden"
+          aria-label="Attach image to comment"
+        />
         <textarea
+          ref={commentTextareaRef}
           value={commentBody}
           onChange={(e) => setCommentBody(e.target.value)}
+          onPaste={(e) => handleTextareaPaste(e, 'comment')}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDraggingCommentImage(true);
+          }}
+          onDragLeave={() => setIsDraggingCommentImage(false)}
+          onDrop={(e) => handleTextareaDrop(e, 'comment')}
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
               e.preventDefault();
@@ -866,17 +1109,34 @@ export function IssueInspector() {
             }
           }}
           rows={2}
-          placeholder="Write a comment in Markdown... (Ctrl+Enter to send)"
+          placeholder="Write a comment, or paste / drop an image... (Ctrl+Enter)"
           aria-label="New comment"
-          className="w-full resize-none rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors"
+          className={[
+            'w-full resize-none rounded-md border bg-[var(--bg-surface)] px-2.5 py-2 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors',
+            isDraggingCommentImage
+              ? 'border-[var(--accent)] bg-[var(--accent-subtle)]'
+              : 'border-[var(--border-default)]',
+          ].join(' ')}
         />
         <div className="mt-2 flex items-center justify-between gap-2">
-          <span className="text-[13px] text-[var(--text-muted)]">
-            Markdown supported
-          </span>
+          <button
+            type="button"
+            onClick={() => commentFileInputRef.current?.click()}
+            disabled={isUploadingCommentImage}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50 ui-transition-colors"
+            title="Attach an image (PNG, JPG, WebP, or GIF)"
+          >
+            {isUploadingCommentImage ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-hover)]" />
+            ) : (
+              <ImagePlus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            )}
+            <span>{isUploadingCommentImage ? 'Uploading...' : 'Attach image'}</span>
+          </button>
+
           <button
             type="submit"
-            disabled={!commentBody.trim() || isSubmittingComment}
+            disabled={!commentBody.trim() || isSubmittingComment || isUploadingCommentImage}
             className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50 ui-transition-colors"
           >
             {isSubmittingComment ? (
@@ -888,6 +1148,7 @@ export function IssueInspector() {
           </button>
         </div>
       </form>
-    </aside>
+      </aside>
+    </>
   );
 }

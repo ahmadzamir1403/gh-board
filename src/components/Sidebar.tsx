@@ -13,6 +13,7 @@ import {
   Play,
   Search,
   UserCheck,
+  X,
 } from 'lucide-react';
 import type { QuickView, Repository, ViewCounts } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
@@ -29,11 +30,18 @@ const QUICK_VIEWS: Array<{
   { id: 'mentions', countKey: 'mentions', label: 'Mentions', icon: AtSign },
 ];
 
-export function Sidebar() {
+interface SidebarProps {
+  isOverlay?: boolean;
+  onCloseOverlay?: () => void;
+}
+
+export function Sidebar({ isOverlay = false, onCloseOverlay }: SidebarProps = {}) {
   const snapshot = useBoardStore((s) => s.snapshot);
   const auth = useBoardStore((s) => s.auth);
   const filter = useBoardStore((s) => s.filter);
   const isDemoMode = useBoardStore((s) => s.isDemoMode);
+  const sidebarWidth = useBoardStore((s) => s.sidebarWidth);
+  const setSidebarOpen = useBoardStore((s) => s.setSidebarOpen);
   const setFilter = useBoardStore((s) => s.setFilter);
   const toggleRepoFilter = useBoardStore((s) => s.toggleRepoFilter);
   const toggleRepoHidden = useBoardStore((s) => s.toggleRepoHidden);
@@ -68,28 +76,51 @@ export function Sidebar() {
   return (
     <aside
       aria-label="Workspace navigation"
-      className="workspace-glass flex h-full w-[248px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]"
+      style={isOverlay ? undefined : { width: `${sidebarWidth}px` }}
+      className={[
+        'workspace-glass flex h-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]',
+        isOverlay ? 'w-[264px] max-w-[82vw]' : '',
+      ].join(' ')}
     >
       {/* Masthead / Brand */}
       <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[var(--accent-subtle)] text-[var(--accent-hover)]">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--accent-subtle)] text-[var(--accent-hover)]">
             <GitBranch className="h-3.5 w-3.5" />
           </span>
-          <span className="text-[15px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+          <span className="truncate text-[15px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
             gh-board
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setActiveView('showcase')}
-          className="inline-flex items-center gap-1 rounded px-2 py-1 text-[13px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] ui-transition-colors"
-          title="Open interactive product walkthrough"
-        >
-          <Play className="h-3 w-3" />
-          <span>Demo</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setActiveView('showcase')}
+            className="inline-flex items-center gap-1 rounded px-2 py-1 text-[13px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] ui-transition-colors"
+            title="Open interactive product walkthrough"
+          >
+            <Play className="h-3 w-3" />
+            <span>Demo</span>
+          </button>
+
+          {isOverlay && (
+            <button
+              type="button"
+              onClick={() => {
+                if (onCloseOverlay) {
+                  onCloseOverlay();
+                } else {
+                  setSidebarOpen(false);
+                }
+              }}
+              aria-label="Close sidebar"
+              className="flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] ui-transition-colors"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Global Command Palette Trigger */}

@@ -48,13 +48,13 @@ export function CloseIssueModal() {
       role="dialog"
       aria-modal="true"
       aria-labelledby="close-issue-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 sm:p-4"
       onClick={() => {
         if (!isSubmitting) cancelCloseIssue();
       }}
     >
       <div
-        className="workspace-glass flex w-full max-w-[480px] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] shadow-2xl"
+        className="workspace-glass flex w-full max-w-[min(480px,calc(100vw-24px))] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-5 py-3.5">
