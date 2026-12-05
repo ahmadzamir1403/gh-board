@@ -67,12 +67,7 @@ fn load_auth_meta(db: &Database) -> AppResult<Option<AuthState>> {
 pub async fn hydrate_remote_catalog(db: &Database, github: &GitHubClient, token: &str) {
     match github.list_user_repos(token).await {
         Ok(remote_repos) => {
-            if let Err(err) = db.with_conn(|conn| {
-                for repo in &remote_repos {
-                    queries::upsert_repository(conn, repo, None)?;
-                }
-                Ok(())
-            }) {
+            if let Err(err) = db.with_conn(|conn| queries::upsert_repositories_batch(conn, &remote_repos)) {
                 warn!("Failed to upsert discovered repositories into SQLite: {err}");
             } else {
                 info!("Hydrated {} repositories after authentication", remote_repos.len());
@@ -226,13 +221,28 @@ pub fn logout(db: &Database) -> AppResult<()> {
 }
 
 #[derive(Debug, Deserialize)]
-struct DeviceCodeResponse {
-    device_code: String,
-    user_code: String,
-    verification_uri: String,
-    expires_in: u64,
+pub(crate) struct DeviceCodeResponse {
+    pub(crate) device_code: String,
+    pub(crate) user_code: String,
+    pub(crate) verification_uri: String,
+    pub(crate) expires_in: u64,
     #[serde(default = "default_device_interval")]
-    interval: u64,
+    pub(crate) interval: u64,
+}
+
+pub(crate) fn parse_device_code_response(
+    body_value: serde_json::Value,
+) -> AppResult<DeviceCodeResponse> {
+    if let Some(err) = body_value.get("error").and_then(|v| v.as_str()) {
+        let desc = body_value
+            .get("error_description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("No additional details provided");
+        return Err(AppError::Auth(format!(
+            "GitHub device flow error: {err} ({desc})"
+        )));
+    }
+    Ok(serde_json::from_value(body_value)?)
 }
 
 fn default_device_interval() -> u64 {
@@ -279,17 +289,7 @@ pub async fn start_device_flow(
     }
 
     let body_value: serde_json::Value = resp.json().await?;
-    if let Some(err) = body_value.get("error").and_then(|v| v.as_str()) {
-        let desc = body_value
-            .get("error_description")
-            .and_then(|v| v.as_str())
-            .unwrap_or("No additional details provided");
-        return Err(AppError::Auth(format!(
-            "GitHub device flow error: {err} ({desc})"
-        )));
-    }
-
-    let payload: DeviceCodeResponse = serde_json::from_value(body_value)?;
+    let payload = parse_device_code_response(body_value)?;
     let prompt = DeviceCodePrompt {
         user_code: payload.user_code.clone(),
         verification_uri: payload.verification_uri.clone(),
@@ -387,4 +387,85 @@ pub async fn start_device_flow(
     });
 
     Ok(prompt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn prop_device_flow_error_json_never_silently_succeeds() {
+        let error_codes = [
+            "unauthorized_client",
+            "access_denied",
+            "unsupported_grant_type",
+            "invalid_scope",
+            "device_flow_disabled",
+            "slow_down",
+            "expired_token",
+            "server_error",
+        ];
+        let descriptions = [
+            "Device flow is not enabled for this OAuth app.",
+            "Client ID is invalid.",
+            "Rate limit exceeded.",
+            "",
+        ];
+
+        let mut seed: u64 = 0x517C_C1B7_2722_0A95;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+
+        for case in 0..150 {
+            let err_code = error_codes[(next() as usize) % error_codes.len()];
+            let include_desc = (next() & 1) == 1;
+            let include_valid_looking_fields = (next() & 1) == 1;
+
+            let mut obj = serde_json::Map::new();
+            obj.insert("error".to_string(), json!(err_code));
+            if include_desc {
+                let d = descriptions[(next() as usize) % descriptions.len()];
+                obj.insert("error_description".to_string(), json!(d));
+            }
+            if include_valid_looking_fields {
+                obj.insert("device_code".to_string(), json!(format!("dev_{case}")));
+                obj.insert("user_code".to_string(), json!("ABCD-1234"));
+                obj.insert(
+                    "verification_uri".to_string(),
+                    json!("https://github.com/login/device"),
+                );
+                obj.insert("expires_in".to_string(), json!(900));
+                obj.insert("interval".to_string(), json!(5));
+            }
+
+            let res = parse_device_code_response(serde_json::Value::Object(obj));
+            match res {
+                Err(AppError::Auth(msg)) => {
+                    assert!(
+                        msg.contains(err_code),
+                        "case {case}: auth error '{msg}' must surface error code '{err_code}'"
+                    );
+                }
+                other => panic!(
+                    "case {case}: error JSON must return Err(AppError::Auth), got {other:?}"
+                ),
+            }
+        }
+
+        // Valid JSON without "error" succeeds and applies default interval when omitted.
+        let valid = parse_device_code_response(json!({
+            "device_code": "dc_123",
+            "user_code": "WXYZ-9999",
+            "verification_uri": "https://github.com/login/device",
+            "expires_in": 900
+        }))
+        .expect("valid device response should parse");
+        assert_eq!(valid.user_code, "WXYZ-9999");
+        assert_eq!(valid.interval, 5);
+    }
 }

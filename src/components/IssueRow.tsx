@@ -1,4 +1,4 @@
-import type { MouseEvent } from 'react';
+import { memo, type MouseEvent } from 'react';
 import { useDraggable } from '@dnd-kit/core';
 import {
   CheckCircle2,
@@ -72,8 +72,12 @@ function getPrVisual(state: LinkedPr['state']) {
   }
 }
 
-export function IssueRow({ issue, mode, isOverlay = false }: IssueRowProps) {
-  const selectedIssueId = useBoardStore((s) => s.selectedIssueId);
+export const IssueRow = memo(function IssueRow({
+  issue,
+  mode,
+  isOverlay = false,
+}: IssueRowProps) {
+  const isSelected = useBoardStore((s) => !isOverlay && s.selectedIssueId === issue.id);
   const selectIssue = useBoardStore((s) => s.selectIssue);
   const pinIssue = useBoardStore((s) => s.pinIssue);
   const unpinIssue = useBoardStore((s) => s.unpinIssue);
@@ -86,7 +90,6 @@ export function IssueRow({ issue, mode, isOverlay = false }: IssueRowProps) {
     disabled: isOverlay,
   });
 
-  const isSelected = !isOverlay && selectedIssueId === issue.id;
   const visibleLabels = issue.labels.filter((l) => !l.name.startsWith('status:'));
   const totalSubs = issue.subIssues.length;
   const closedSubs = issue.subIssues.filter((s) => s.state === 'CLOSED').length;
@@ -450,4 +453,4 @@ export function IssueRow({ issue, mode, isOverlay = false }: IssueRowProps) {
       </div>
     </div>
   );
-}
+});

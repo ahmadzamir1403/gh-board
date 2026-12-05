@@ -15,12 +15,15 @@ import type {
   IssueComment,
   IssueDetail,
   IssuePatch,
+  OutboxCompletedEvent,
   OutboxFailedEvent,
   ProjectV2Summary,
+  QuickView,
   Repository,
   SyncConfig,
   SyncReport,
   SyncStatusEvent,
+  ViewCounts,
 } from './types';
 
 export function isTauriRuntime(): boolean {
@@ -41,6 +44,8 @@ const mockComments: Record<string, IssueComment[]> = Object.fromEntries(
 const mockSyncListeners = new Set<(event: SyncStatusEvent) => void>();
 const mockBoardListeners = new Set<() => void>();
 const mockOutboxListeners = new Set<(event: OutboxFailedEvent) => void>();
+const mockOutboxCompletedListeners = new Set<(event: OutboxCompletedEvent) => void>();
+let mockOutboxSeq = 100;
 
 function emitMockSyncStatus(status: SyncStatusEvent) {
   mockSnapshot.syncStatus = { ...status };
@@ -49,6 +54,20 @@ function emitMockSyncStatus(status: SyncStatusEvent) {
 
 function emitMockBoardUpdated() {
   mockBoardListeners.forEach((fn) => fn());
+}
+
+function emitMockOutboxCompleted(event: Omit<OutboxCompletedEvent, 'outboxId'>) {
+  const payload: OutboxCompletedEvent = {
+    ...event,
+    outboxId: ++mockOutboxSeq,
+  };
+  if (typeof window !== 'undefined') {
+    window.setTimeout(() => {
+      mockOutboxCompletedListeners.forEach((fn) => fn(payload));
+    }, 180);
+  } else {
+    mockOutboxCompletedListeners.forEach((fn) => fn(payload));
+  }
 }
 
 function recomputeRepoCounts() {
@@ -64,11 +83,35 @@ function recomputeRepoCounts() {
   }));
 }
 
-function filterMockIssues(issues: Issue[], filter: BoardFilter): Issue[] {
+function matchesQuickView(
+  issue: Issue,
+  quickView: QuickView,
+  currentUserLower: string,
+): boolean {
+  if (quickView === 'board') return true;
+  if (!currentUserLower) return false;
+  if (quickView === 'my_issues') {
+    return issue.authorLogin?.toLowerCase() === currentUserLower;
+  }
+  if (quickView === 'assigned') {
+    return issue.assignees.some((a) => a.login.toLowerCase() === currentUserLower);
+  }
+  const handle = `@${currentUserLower}`;
+  const inTitle = issue.title.toLowerCase().includes(handle);
+  const inBody = issue.body.toLowerCase().includes(handle);
+  const inComments = (mockComments[issue.id] ?? []).some((c) =>
+    c.body.toLowerCase().includes(handle),
+  );
+  return inTitle || inBody || inComments;
+}
+
+function filterMockIssuesExcludingQuickView(
+  issues: Issue[],
+  filter: BoardFilter,
+): Issue[] {
   const hiddenIds = new Set(
     mockSnapshot.repositories.filter((r) => r.isHidden).map((r) => r.id),
   );
-  const currentUser = mockSnapshot.currentUser?.toLowerCase() ?? '';
   const query = filter.search.trim().toLowerCase();
 
   return issues.filter((issue) => {
@@ -81,19 +124,8 @@ function filterMockIssues(issues: Issue[], filter: BoardFilter): Issue[] {
     if (filter.repoIds.length > 0 && !filter.repoIds.includes(issue.repoId)) {
       return false;
     }
-    if (filter.quickView === 'my_issues' && currentUser) {
-      if (issue.authorLogin?.toLowerCase() !== currentUser) return false;
-    } else if (filter.quickView === 'assigned' && currentUser) {
-      if (!issue.assignees.some((a) => a.login.toLowerCase() === currentUser)) {
-        return false;
-      }
-    } else if (filter.quickView === 'mentions' && currentUser) {
-      const handle = `@${currentUser}`;
-      const inBody = issue.body.toLowerCase().includes(handle);
-      const inComments = (mockComments[issue.id] ?? []).some((c) =>
-        c.body.toLowerCase().includes(handle),
-      );
-      if (!inBody && !inComments) return false;
+    if (filter.unassigned && issue.assignees.length > 0) {
+      return false;
     }
     if (filter.assignee) {
       const target = filter.assignee.toLowerCase();
@@ -123,7 +155,23 @@ function filterMockIssues(issues: Issue[], filter: BoardFilter): Issue[] {
 
 function cloneSnapshot(filter: BoardFilter): BoardSnapshot {
   recomputeRepoCounts();
-  const filteredIssues = filterMockIssues(mockSnapshot.issues, filter);
+  const currentUserLower = mockSnapshot.currentUser?.toLowerCase() ?? '';
+  const baseIssues = filterMockIssuesExcludingQuickView(mockSnapshot.issues, filter);
+  const viewCounts: ViewCounts = {
+    board: baseIssues.length,
+    myIssues: baseIssues.filter((i) =>
+      matchesQuickView(i, 'my_issues', currentUserLower),
+    ).length,
+    assigned: baseIssues.filter((i) =>
+      matchesQuickView(i, 'assigned', currentUserLower),
+    ).length,
+    mentions: baseIssues.filter((i) =>
+      matchesQuickView(i, 'mentions', currentUserLower),
+    ).length,
+  };
+  const filteredIssues = baseIssues.filter((i) =>
+    matchesQuickView(i, filter.quickView, currentUserLower),
+  );
   return {
     columns: mockSnapshot.columns.map((c) => ({ ...c })),
     issues: filteredIssues.map((i) => ({
@@ -142,6 +190,7 @@ function cloneSnapshot(filter: BoardFilter): BoardSnapshot {
     },
     syncStatus: { ...mockSnapshot.syncStatus },
     currentUser: mockSnapshot.currentUser,
+    viewCounts,
   };
 }
 
@@ -281,6 +330,7 @@ export async function moveIssueColumn(
   }
   const targetCol = mockSnapshot.columns.find((c) => c.id === targetColumnId);
   const nowIso = new Date().toISOString();
+  const movedIssue = mockSnapshot.issues.find((i) => i.id === issueId);
   mockSnapshot.issues = mockSnapshot.issues.map((issue) => {
     if (issue.id !== issueId) return issue;
     const filteredLabels = issue.labels.filter((l) => !l.name.startsWith('status:'));
@@ -296,6 +346,15 @@ export async function moveIssueColumn(
     };
   });
   emitMockBoardUpdated();
+  if (movedIssue) {
+    emitMockOutboxCompleted({
+      actionType: 'MOVE_STATUS',
+      issueId: movedIssue.id,
+      issueNumber: movedIssue.number,
+      repoFullName: movedIssue.repoFullName,
+      summary: `Moved #${movedIssue.number} to ${targetCol?.name ?? targetColumnId}`,
+    });
+  }
 }
 
 export async function pinIssue(issueId: string): Promise<void> {
@@ -357,6 +416,13 @@ export async function createIssue(input: CreateIssueInput): Promise<Issue> {
   mockSnapshot.issues = [created, ...mockSnapshot.issues];
   recomputeRepoCounts();
   emitMockBoardUpdated();
+  emitMockOutboxCompleted({
+    actionType: 'CREATE_ISSUE',
+    issueId: created.id,
+    issueNumber: created.number,
+    repoFullName: created.repoFullName,
+    summary: `Created #${created.number}`,
+  });
   return created;
 }
 
@@ -368,19 +434,31 @@ export async function updateIssue(issueId: string, patch: IssuePatch): Promise<I
   const nowIso = new Date().toISOString();
   mockSnapshot.issues = mockSnapshot.issues.map((issue) => {
     if (issue.id !== issueId) return issue;
+    const nextLabels =
+      patch.labels !== undefined
+        ? patch.labels.map((name) => {
+            const existing = issue.labels.find((l) => l.name === name);
+            return existing ?? { name, color: '1d76db' };
+          })
+        : issue.labels;
+    let nextColumnId = patch.columnId !== undefined ? patch.columnId : issue.columnId;
+    if (patch.state === 'OPEN' && !nextColumnId) {
+      const matchedCol = mockSnapshot.columns.find(
+        (c) =>
+          c.mappedLabel &&
+          nextLabels.some(
+            (l) => l.name.toLowerCase() === c.mappedLabel?.toLowerCase(),
+          ),
+      );
+      nextColumnId = matchedCol?.id ?? mockSnapshot.columns[0]?.id ?? null;
+    }
     updatedIssue = {
       ...issue,
       title: patch.title !== undefined ? patch.title : issue.title,
       body: patch.body !== undefined ? patch.body : issue.body,
       state: patch.state !== undefined ? patch.state : issue.state,
-      columnId: patch.columnId !== undefined ? patch.columnId : issue.columnId,
-      labels:
-        patch.labels !== undefined
-          ? patch.labels.map((name) => {
-              const existing = issue.labels.find((l) => l.name === name);
-              return existing ?? { name, color: '1d76db' };
-            })
-          : issue.labels,
+      columnId: nextColumnId,
+      labels: nextLabels,
       assignees:
         patch.assignees !== undefined
           ? patch.assignees.map((login) => ({ login }))
@@ -392,9 +470,23 @@ export async function updateIssue(issueId: string, patch: IssuePatch): Promise<I
   if (!updatedIssue) {
     throw new Error(`Issue not found: ${issueId}`);
   }
+  const finalized: Issue = updatedIssue;
   recomputeRepoCounts();
   emitMockBoardUpdated();
-  return updatedIssue;
+  const summary =
+    patch.state === 'CLOSED'
+      ? `Closed #${finalized.number}`
+      : patch.state === 'OPEN'
+        ? `Reopened #${finalized.number}`
+        : `Updated #${finalized.number}`;
+  emitMockOutboxCompleted({
+    actionType: 'UPDATE_ISSUE',
+    issueId: finalized.id,
+    issueNumber: finalized.number,
+    repoFullName: finalized.repoFullName,
+    summary,
+  });
+  return finalized;
 }
 
 export async function addIssueComment(
@@ -414,11 +506,53 @@ export async function addIssueComment(
     updatedAt: nowIso,
   };
   mockComments[issueId] = [...(mockComments[issueId] ?? []), comment];
+  const commentedIssue = mockSnapshot.issues.find((i) => i.id === issueId);
   mockSnapshot.issues = mockSnapshot.issues.map((i) =>
     i.id === issueId ? { ...i, updatedAt: nowIso } : i,
   );
   emitMockBoardUpdated();
+  if (commentedIssue) {
+    emitMockOutboxCompleted({
+      actionType: 'ADD_COMMENT',
+      issueId: commentedIssue.id,
+      issueNumber: commentedIssue.number,
+      repoFullName: commentedIssue.repoFullName,
+      summary: `Commented on #${commentedIssue.number}`,
+    });
+  }
   return comment;
+}
+
+export async function getRecentlyClosedIssues(
+  repoIds: string[],
+  limit: number,
+): Promise<Issue[]> {
+  if (isTauriRuntime()) {
+    return invoke<Issue[]>('get_recently_closed_issues', { repoIds, limit });
+  }
+  const clampedLimit = Math.min(100, Math.max(1, Math.floor(limit || 50)));
+  const hiddenIds = new Set(
+    mockSnapshot.repositories.filter((r) => r.isHidden).map((r) => r.id),
+  );
+  return mockSnapshot.issues
+    .filter((issue) => {
+      if (issue.state !== 'CLOSED') return false;
+      if (repoIds.length > 0) {
+        return repoIds.includes(issue.repoId);
+      }
+      return !hiddenIds.has(issue.repoId);
+    })
+    .sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+    )
+    .slice(0, clampedLimit)
+    .map((i) => ({
+      ...i,
+      assignees: i.assignees.map((a) => ({ ...a })),
+      labels: i.labels.map((l) => ({ ...l })),
+      linkedPrs: i.linkedPrs.map((p) => ({ ...p })),
+      subIssues: i.subIssues.map((s) => ({ ...s })),
+    }));
 }
 
 export async function triggerManualSync(): Promise<SyncReport> {
@@ -509,5 +643,19 @@ export async function onOutboxFailed(
   mockOutboxListeners.add(handler);
   return () => {
     mockOutboxListeners.delete(handler);
+  };
+}
+
+export async function onOutboxCompleted(
+  handler: (event: OutboxCompletedEvent) => void,
+): Promise<() => void> {
+  if (isTauriRuntime()) {
+    return listen<OutboxCompletedEvent>('outbox:completed', (event) =>
+      handler(event.payload),
+    );
+  }
+  mockOutboxCompletedListeners.add(handler);
+  return () => {
+    mockOutboxCompletedListeners.delete(handler);
   };
 }

@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
+  Archive,
   AtSign,
+  Bookmark,
   CircleDot,
+  FilterX,
   FolderGit2,
   Layers,
   LayoutGrid,
@@ -13,6 +16,7 @@ import {
   Search,
   Settings,
   UserCheck,
+  UserX,
 } from 'lucide-react';
 import type { QuickView } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
@@ -41,14 +45,20 @@ export function CommandPalette() {
   const filter = useBoardStore((s) => s.filter);
   const cardDisplayMode = useBoardStore((s) => s.cardDisplayMode);
   const appearance = useBoardStore((s) => s.appearance);
+  const filterPresets = useBoardStore((s) => s.filterPresets);
 
   const closeCommandPalette = useBoardStore((s) => s.closeCommandPalette);
   const openCreateModal = useBoardStore((s) => s.openCreateModal);
   const openSettingsModal = useBoardStore((s) => s.openSettingsModal);
+  const openClosedDrawer = useBoardStore((s) => s.openClosedDrawer);
   const setCardDisplayMode = useBoardStore((s) => s.setCardDisplayMode);
   const setTheme = useBoardStore((s) => s.setTheme);
   const setActiveView = useBoardStore((s) => s.setActiveView);
   const setFilter = useBoardStore((s) => s.setFilter);
+  const setAssigneeFilter = useBoardStore((s) => s.setAssigneeFilter);
+  const toggleUnassignedFilter = useBoardStore((s) => s.toggleUnassignedFilter);
+  const clearQuickFilters = useBoardStore((s) => s.clearQuickFilters);
+  const applyFilterPreset = useBoardStore((s) => s.applyFilterPreset);
   const toggleRepoFilter = useBoardStore((s) => s.toggleRepoFilter);
   const selectIssue = useBoardStore((s) => s.selectIssue);
   const triggerSync = useBoardStore((s) => s.triggerSync);
@@ -157,6 +167,65 @@ export function CommandPalette() {
         },
       },
       {
+        id: 'action-recently-closed',
+        section: 'Actions',
+        label: 'Show recently closed',
+        meta: 'Reopen drawer',
+        keywords: 'recently closed issues archive reopen drawer history',
+        icon: Archive,
+        onSelect: () => {
+          closeCommandPalette();
+          void openClosedDrawer();
+        },
+      },
+      {
+        id: 'action-clear-filters',
+        section: 'Actions',
+        label: 'Clear filters',
+        meta: 'Reset quick filters',
+        keywords: 'clear reset filters labels assignee unassigned search',
+        icon: FilterX,
+        onSelect: () => {
+          closeCommandPalette();
+          void clearQuickFilters();
+        },
+      },
+      {
+        id: 'action-filter-unassigned',
+        section: 'Actions',
+        label: 'Filter: Unassigned',
+        meta: filter.unassigned ? 'Active' : 'Zero assignees',
+        keywords: 'filter unassigned no assignee empty owner',
+        icon: UserX,
+        onSelect: () => {
+          closeCommandPalette();
+          void toggleUnassignedFilter();
+        },
+      },
+      {
+        id: 'action-filter-assigned-me',
+        section: 'Actions',
+        label: 'Filter: Assigned to me',
+        meta:
+          snapshot.currentUser && filter.assignee === snapshot.currentUser
+            ? 'Active'
+            : snapshot.currentUser
+              ? `@${snapshot.currentUser}`
+              : 'Current user',
+        keywords: 'filter assigned me mine current user assignee',
+        icon: UserCheck,
+        onSelect: () => {
+          closeCommandPalette();
+          if (snapshot.currentUser) {
+            const next =
+              filter.assignee === snapshot.currentUser ? null : snapshot.currentUser;
+            void setAssigneeFilter(next);
+          } else {
+            void setFilter({ quickView: 'assigned' });
+          }
+        },
+      },
+      {
         id: 'action-theme-nature',
         section: 'Actions',
         label: 'Theme: Nature',
@@ -169,6 +238,21 @@ export function CommandPalette() {
         },
       },
     ];
+
+    for (const preset of filterPresets) {
+      entries.push({
+        id: `action-preset-${preset.id}`,
+        section: 'Actions',
+        label: `Apply preset: ${preset.name}`,
+        meta: 'Saved filter',
+        keywords: `preset filter saved apply ${preset.name}`,
+        icon: Bookmark,
+        onSelect: () => {
+          closeCommandPalette();
+          void applyFilterPreset(preset.id);
+        },
+      });
+    }
 
     const quickViews: Array<{ id: QuickView; label: string; icon: typeof LayoutGrid }> = [
       { id: 'board', label: 'Board', icon: LayoutGrid },
@@ -230,17 +314,26 @@ export function CommandPalette() {
   }, [
     snapshot.repositories,
     snapshot.issues,
+    snapshot.currentUser,
     filter.quickView,
     filter.repoIds,
+    filter.unassigned,
+    filter.assignee,
+    filterPresets,
     cardDisplayMode,
     appearance.theme,
     closeCommandPalette,
     openCreateModal,
     openSettingsModal,
+    openClosedDrawer,
     setCardDisplayMode,
     setTheme,
     setActiveView,
     setFilter,
+    setAssigneeFilter,
+    toggleUnassignedFilter,
+    clearQuickFilters,
+    applyFilterPreset,
     toggleRepoFilter,
     selectIssue,
     triggerSync,

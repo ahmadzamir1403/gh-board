@@ -242,9 +242,21 @@ pub struct BoardFilter {
     #[serde(default)]
     pub assignee: Option<String>,
     #[serde(default)]
+    pub unassigned: bool,
+    #[serde(default)]
     pub show_hidden_repos: bool,
     #[serde(default)]
     pub include_closed: bool,
+}
+
+/// Counts for each sidebar quick view computed with all active filters except `quick_view`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewCounts {
+    pub board: usize,
+    pub my_issues: usize,
+    pub assigned: usize,
+    pub mentions: usize,
 }
 
 /// Current state of the background sync worker.
@@ -317,6 +329,7 @@ pub struct BoardSnapshot {
     pub sync_config: SyncConfig,
     pub sync_status: SyncStatusEvent,
     pub current_user: Option<String>,
+    pub view_counts: ViewCounts,
 }
 
 /// Input payload for `create_issue`.
@@ -356,6 +369,18 @@ pub struct OutboxFailedEvent {
     pub rolled_back: bool,
 }
 
+/// Event payload emitted on `outbox:completed` when a queued local mutation finishes syncing to GitHub.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxCompletedEvent {
+    pub outbox_id: i64,
+    pub action_type: String,
+    pub issue_id: Option<String>,
+    pub issue_number: Option<i64>,
+    pub repo_full_name: Option<String>,
+    pub summary: String,
+}
+
 // ---------------------------------------------------------------------------
 // Internal outbox mutation payload types (persisted in sync_outbox.payload_json)
 // ---------------------------------------------------------------------------
@@ -365,6 +390,8 @@ pub struct OutboxFailedEvent {
 pub struct MoveStatusPayload {
     pub issue_id: String,
     pub previous_column_id: Option<String>,
+    #[serde(default)]
+    pub previous_labels: Option<Vec<IssueLabel>>,
     pub target_column_id: String,
 }
 

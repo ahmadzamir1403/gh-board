@@ -1,8 +1,11 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use reqwest::header::{ACCEPT, AUTHORIZATION};
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 use tracing::warn;
 
 use crate::error::AppResult;
@@ -42,6 +45,17 @@ struct RestOwner {
 #[derive(Debug, Deserialize)]
 struct RestOrg {
     login: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestSearchIssuesResponse {
+    #[serde(default)]
+    items: Vec<RestSearchIssueItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestSearchIssueItem {
+    node_id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -239,42 +253,60 @@ impl GitHubClient {
             }
         }
 
-        // 2. Also query /user/orgs -> /orgs/{org}/repos so org repos beyond /user/repos page limits
-        //    or SSO/org-only memberships are always discovered.
+        // 2. Also query /user/orgs -> /orgs/{org}/repos concurrently (bounded concurrency 8)
+        //    so org repos beyond /user/repos page limits or SSO/org-only memberships are always discovered.
         match self.list_user_orgs(token).await {
             Ok(orgs) => {
+                let sem = Arc::new(Semaphore::new(8));
+                let mut set: JoinSet<Vec<Repository>> = JoinSet::new();
+
                 for org in orgs {
-                    for page in 1..=5 {
-                        let url = format!(
-                            "{GITHUB_API_BASE}/orgs/{org}/repos?sort=updated&per_page=100&page={page}"
-                        );
-                        let resp = match self
-                            .http()
-                            .get(&url)
-                            .header(AUTHORIZATION, Self::auth_header(token)?)
-                            .header(ACCEPT, "application/vnd.github+json")
-                            .send()
-                            .await
-                        {
-                            Ok(r) => r,
-                            Err(err) => {
-                                warn!("Skipping org {org} repos (HTTP error): {err}");
-                                break;
-                            }
+                    let client = self.clone();
+                    let token = token.to_string();
+                    let permit_sem = sem.clone();
+                    set.spawn(async move {
+                        let Ok(_permit) = permit_sem.acquire_owned().await else {
+                            return Vec::new();
                         };
+                        let mut org_repos = Vec::new();
+                        for page in 1..=5 {
+                            let url = format!(
+                                "{GITHUB_API_BASE}/orgs/{org}/repos?sort=updated&per_page=100&page={page}"
+                            );
+                            let auth_header = match Self::auth_header(&token) {
+                                Ok(h) => h,
+                                Err(err) => {
+                                    warn!("Skipping org {org} repos (auth header): {err}");
+                                    break;
+                                }
+                            };
+                            let resp = match client
+                                .http()
+                                .get(&url)
+                                .header(AUTHORIZATION, auth_header)
+                                .header(ACCEPT, "application/vnd.github+json")
+                                .send()
+                                .await
+                            {
+                                Ok(r) => r,
+                                Err(err) => {
+                                    warn!("Skipping org {org} repos (HTTP error): {err}");
+                                    break;
+                                }
+                            };
 
-                        let batch: Vec<RestRepo> = match self.parse_json_response(resp).await {
-                            Ok(b) => b,
-                            Err(err) => {
-                                warn!("Skipping org {org} repos: {err}");
-                                break;
-                            }
-                        };
+                            let batch: Vec<RestRepo> = match client.parse_json_response(resp).await
+                            {
+                                Ok(b) => b,
+                                Err(err) => {
+                                    warn!("Skipping org {org} repos: {err}");
+                                    break;
+                                }
+                            };
 
-                        let batch_len = batch.len();
-                        for r in batch {
-                            if seen.insert(r.node_id.clone()) {
-                                repos.push(Repository {
+                            let batch_len = batch.len();
+                            for r in batch {
+                                org_repos.push(Repository {
                                     id: r.node_id,
                                     owner: r.owner.login,
                                     name: r.name,
@@ -284,9 +316,20 @@ impl GitHubClient {
                                     last_synced_at: None,
                                 });
                             }
+                            if batch_len < 100 {
+                                break;
+                            }
                         }
-                        if batch_len < 100 {
-                            break;
+                        org_repos
+                    });
+                }
+
+                while let Some(joined) = set.join_next().await {
+                    if let Ok(org_repos) = joined {
+                        for repo in org_repos {
+                            if seen.insert(repo.id.clone()) {
+                                repos.push(repo);
+                            }
                         }
                     }
                 }
@@ -354,6 +397,73 @@ impl GitHubClient {
                 })
             }
         }
+    }
+
+    /// Fetches recently closed issues for `owner/repo` sorted by `updated` desc.
+    /// Pull requests are filtered out automatically.
+    pub async fn fetch_repo_closed_issues(
+        &self,
+        token: &str,
+        full_name: &str,
+        per_page: u32,
+    ) -> AppResult<Vec<RestIssue>> {
+        let count = per_page.clamp(1, 100);
+        let url = format!(
+            "{GITHUB_API_BASE}/repos/{full_name}/issues?state=closed&sort=updated&direction=desc&per_page={count}"
+        );
+        let resp = self
+            .http()
+            .get(&url)
+            .header(AUTHORIZATION, Self::auth_header(token)?)
+            .header(ACCEPT, "application/vnd.github+json")
+            .send()
+            .await?;
+
+        let raw: Vec<RestIssue> = self.parse_json_response(resp).await?;
+        Ok(raw
+            .into_iter()
+            .filter(|item| item.pull_request.is_none())
+            .collect())
+    }
+
+    /// Searches GitHub for open issues mentioning `login` (including comment mentions),
+    /// paginating up to 3 pages (`per_page=100`) and returning deduplicated issue `node_id`s.
+    pub async fn search_mentioned_open_issue_ids(
+        &self,
+        token: &str,
+        login: &str,
+    ) -> AppResult<Vec<String>> {
+        let trimmed = login.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut seen = HashSet::new();
+        let mut ids = Vec::new();
+        for page in 1..=3 {
+            let url = format!(
+                "{GITHUB_API_BASE}/search/issues?q=is:issue+is:open+mentions:{trimmed}&per_page=100&page={page}"
+            );
+            let resp = self
+                .http()
+                .get(&url)
+                .header(AUTHORIZATION, Self::auth_header(token)?)
+                .header(ACCEPT, "application/vnd.github+json")
+                .send()
+                .await?;
+
+            let parsed: RestSearchIssuesResponse = self.parse_json_response(resp).await?;
+            let batch_len = parsed.items.len();
+            for item in parsed.items {
+                if seen.insert(item.node_id.clone()) {
+                    ids.push(item.node_id);
+                }
+            }
+            if batch_len < 100 {
+                break;
+            }
+        }
+        Ok(ids)
     }
 
     /// Fetches all comments for an issue.

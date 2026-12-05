@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::{Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -185,10 +187,18 @@ pub fn rollback_job(conn: &Connection, job: &OutboxJob) -> AppResult<bool> {
     match job.action_type.as_str() {
         ACTION_MOVE_STATUS => {
             let payload: MoveStatusPayload = serde_json::from_str(&job.payload_json)?;
-            let updated = conn.execute(
-                "UPDATE issues SET column_id = ?1 WHERE id = ?2",
-                params![payload.previous_column_id, payload.issue_id],
-            )?;
+            let updated = if let Some(ref prev_labels) = payload.previous_labels {
+                let labels_json = serde_json::to_string(prev_labels)?;
+                conn.execute(
+                    "UPDATE issues SET column_id = ?1, labels_json = ?2 WHERE id = ?3",
+                    params![payload.previous_column_id, labels_json, payload.issue_id],
+                )?
+            } else {
+                conn.execute(
+                    "UPDATE issues SET column_id = ?1 WHERE id = ?2",
+                    params![payload.previous_column_id, payload.issue_id],
+                )?
+            };
             Ok(updated > 0)
         }
         ACTION_CREATE_ISSUE => {
@@ -245,6 +255,46 @@ pub fn pending_count(conn: &Connection) -> AppResult<usize> {
     Ok(count as usize)
 }
 
+/// Returns the set of `issue_id`s that currently have a `PENDING` or `IN_FLIGHT`
+/// `MOVE_STATUS` or `UPDATE_ISSUE` mutation queued in `sync_outbox`.
+/// Used by remote sync upserts to ensure stale GitHub polls never clobber local optimistic state.
+pub fn pending_issue_mutations(conn: &Connection) -> AppResult<HashSet<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT action_type, payload_json
+         FROM sync_outbox
+         WHERE status IN (?1, ?2)
+           AND action_type IN (?3, ?4)",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            STATUS_PENDING,
+            STATUS_IN_FLIGHT,
+            ACTION_MOVE_STATUS,
+            ACTION_UPDATE_ISSUE
+        ],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    )?;
+
+    let mut protected = HashSet::new();
+    for item in rows {
+        let (action_type, payload_json) = item?;
+        match action_type.as_str() {
+            ACTION_MOVE_STATUS => {
+                if let Ok(payload) = serde_json::from_str::<MoveStatusPayload>(&payload_json) {
+                    protected.insert(payload.issue_id);
+                }
+            }
+            ACTION_UPDATE_ISSUE => {
+                if let Ok(payload) = serde_json::from_str::<UpdateIssuePayload>(&payload_json) {
+                    protected.insert(payload.issue_id);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(protected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,13 +329,14 @@ mod tests {
                 Some("tester"),
             )?;
 
-            let prev = queries::move_issue_column(conn, &issue.id, "col-in-review")?;
+            let (prev, prev_labels) = queries::move_issue_column(conn, &issue.id, "col-in-review")?;
             let job_id = enqueue(
                 conn,
                 ACTION_MOVE_STATUS,
                 &MoveStatusPayload {
                     issue_id: issue.id.clone(),
                     previous_column_id: prev,
+                    previous_labels: Some(prev_labels),
                     target_column_id: "col-in-review".to_string(),
                 },
             )?;
@@ -327,6 +378,7 @@ mod tests {
                 &MoveStatusPayload {
                     issue_id: issue.id.clone(),
                     previous_column_id: Some("col-todo".to_string()),
+                    previous_labels: None,
                     target_column_id: "col-in-progress".to_string(),
                 },
             )?;
@@ -348,5 +400,103 @@ mod tests {
         assert_eq!(backoff_seconds(3), 40);
         assert_eq!(backoff_seconds(4), 80);
         assert_eq!(backoff_seconds(10), 300);
+    }
+
+    #[test]
+    fn prop_outbox_backoff_monotone_bounded_and_rollback_inverts_move() {
+        // Property 1: backoff_seconds is non-decreasing and bounded in [5, 300] across all inputs.
+        let mut prev = backoff_seconds(-50);
+        for attempts in -50..=200 {
+            let b = backoff_seconds(attempts);
+            assert!(
+                (5..=300).contains(&b),
+                "backoff out of bounds for attempts={attempts}: {b}"
+            );
+            assert!(
+                b >= prev,
+                "backoff not monotone: attempts={attempts} ({b} < {prev})"
+            );
+            prev = b;
+        }
+
+        // Property 2: across 120 randomized column moves, rollback strictly restores the original column.
+        let cols = ["col-todo", "col-in-progress", "col-in-review"];
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next_u64 = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let repo = Repository {
+                id: "R_prop".to_string(),
+                owner: "org".to_string(),
+                name: "repo".to_string(),
+                full_name: "org/repo".to_string(),
+                is_hidden: false,
+                open_issue_count: 0,
+                last_synced_at: None,
+            };
+            queries::upsert_repository(conn, &repo, None)?;
+
+            for case in 0..120 {
+                let start_col = cols[(next_u64() as usize) % cols.len()];
+                let target_col = cols[(next_u64() as usize) % cols.len()];
+
+                let issue = queries::create_issue_local(
+                    conn,
+                    &CreateIssueInput {
+                        repo_id: repo.id.clone(),
+                        title: format!("Prop issue {case}"),
+                        body: String::new(),
+                        column_id: Some(start_col.to_string()),
+                        labels: vec![],
+                        assignees: vec![],
+                    },
+                    Some("dev"),
+                )?;
+
+                let original_labels = issue.labels.clone();
+                let (prev_col, prev_labels) = queries::move_issue_column(conn, &issue.id, target_col)?;
+                assert_eq!(prev_col.as_deref(), Some(start_col));
+                assert_eq!(prev_labels, original_labels);
+
+                let job_id = enqueue(
+                    conn,
+                    ACTION_MOVE_STATUS,
+                    &MoveStatusPayload {
+                        issue_id: issue.id.clone(),
+                        previous_column_id: prev_col,
+                        previous_labels: Some(prev_labels),
+                        target_column_id: target_col.to_string(),
+                    },
+                )?;
+                let claimed = claim_next_pending(conn)?.expect("claimed job");
+                assert_eq!(claimed.id, job_id);
+
+                // While IN_FLIGHT, pending_issue_mutations must contain this issue.
+                let pending = pending_issue_mutations(conn)?;
+                assert!(pending.contains(&issue.id));
+
+                let outcome = record_failure(conn, job_id, "403 forbidden", true)?;
+                match outcome {
+                    FailureOutcome::Exhausted { job } => {
+                        assert!(rollback_job(conn, &job)?);
+                    }
+                    other => panic!("expected Exhausted, got {other:?}"),
+                }
+
+                // After rollback, both column_id AND labels must equal their original pre-move values.
+                let restored = queries::get_issue_by_id(conn, &issue.id)?;
+                assert_eq!(restored.column_id.as_deref(), Some(start_col));
+                assert_eq!(restored.labels, original_labels);
+                assert!(!pending_issue_mutations(conn)?.contains(&issue.id));
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 }

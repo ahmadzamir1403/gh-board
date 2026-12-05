@@ -112,4 +112,63 @@ mod tests {
         assert!(validate_external_url("https://github.com/login\n/evil").is_err());
         assert!(validate_external_url("https://github.com/login bad").is_err());
     }
+
+    #[test]
+    fn prop_open_external_url_rejects_arbitrary_non_http_and_control_chars() {
+        let bad_schemes = [
+            "javascript:",
+            "file://",
+            "cmd://",
+            "powershell:",
+            "data:text/html,",
+            "ftp://",
+            "ms-msdt:",
+            "vbscript:",
+            "smb://",
+            "",
+            "HTTPS://",
+        ];
+        let control_chars = ['\n', '\r', '\0', '\t', '\x0b', '\x0c', '\x1b', ' '];
+
+        let mut seed: u64 = 0xA076_1D64_78BD_642F;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+
+        for case in 0..160 {
+            if case % 2 == 0 {
+                // Non-http(s) scheme must always be rejected.
+                let scheme = bad_schemes[(next() as usize) % bad_schemes.len()];
+                let candidate = format!("{scheme}github.com/org/repo/{case}");
+                assert!(
+                    validate_external_url(&candidate).is_err(),
+                    "expected non-http(s) URL to be rejected: {candidate:?}"
+                );
+            } else {
+                // http(s) URL with embedded control or whitespace char must always be rejected.
+                let scheme = if (next() & 1) == 0 {
+                    "https://"
+                } else {
+                    "http://"
+                };
+                let bad = control_chars[(next() as usize) % control_chars.len()];
+                let candidate = format!("{scheme}github.com/org{bad}repo/{case}");
+                assert!(
+                    validate_external_url(&candidate).is_err(),
+                    "expected URL with control/whitespace char to be rejected: {candidate:?}"
+                );
+            }
+        }
+
+        // Well-formed http(s) URLs with leading/trailing whitespace trim cleanly and succeed.
+        for case in 0..40 {
+            let scheme = if case % 2 == 0 { "https://" } else { "http://" };
+            let candidate = format!("  {scheme}github.com/utopiabuilder/repo-{case}?tab=issues#L{case}  ");
+            let parsed = validate_external_url(&candidate).expect("valid URL must pass");
+            assert_eq!(parsed, candidate.trim());
+        }
+    }
 }

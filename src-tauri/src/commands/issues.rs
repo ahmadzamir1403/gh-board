@@ -50,9 +50,13 @@ pub async fn get_issue_detail(
                         }
                         if !linked_prs.is_empty() {
                             detail.issue.linked_prs = linked_prs;
-                            let _ = state
-                                .db
-                                .with_conn(|conn| queries::upsert_issue(conn, &detail.issue));
+                            let _ = state.db.with_conn(|conn| {
+                                queries::update_issue_linked_prs(
+                                    conn,
+                                    &issue_id,
+                                    &detail.issue.linked_prs,
+                                )
+                            });
                         }
                     }
                     Err(err) => {
@@ -74,13 +78,15 @@ pub async fn move_issue_column(
     target_column_id: String,
 ) -> AppResult<()> {
     state.db.with_conn(|conn| {
-        let previous_column_id = queries::move_issue_column(conn, &issue_id, &target_column_id)?;
+        let (previous_column_id, previous_labels) =
+            queries::move_issue_column(conn, &issue_id, &target_column_id)?;
         outbox::enqueue(
             conn,
             outbox::ACTION_MOVE_STATUS,
             &MoveStatusPayload {
                 issue_id: issue_id.clone(),
                 previous_column_id,
+                previous_labels: Some(previous_labels),
                 target_column_id: target_column_id.clone(),
             },
         )?;

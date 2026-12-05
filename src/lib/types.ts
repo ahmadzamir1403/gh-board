@@ -119,8 +119,22 @@ export interface BoardFilter {
   repoIds: string[];
   labels: string[];
   assignee: string | null;
+  unassigned?: boolean;
   showHiddenRepos: boolean;
   includeClosed?: boolean;
+}
+
+export interface ViewCounts {
+  board: number;
+  myIssues: number;
+  assigned: number;
+  mentions: number;
+}
+
+export interface FilterPreset {
+  id: string;
+  name: string;
+  filter: Pick<BoardFilter, 'labels' | 'assignee' | 'unassigned' | 'repoIds' | 'search'>;
 }
 
 export interface SyncStatusEvent {
@@ -155,6 +169,7 @@ export interface BoardSnapshot {
   syncConfig: SyncConfig;
   syncStatus: SyncStatusEvent;
   currentUser: string | null;
+  viewCounts: ViewCounts;
 }
 
 export interface CreateIssueInput {
@@ -182,6 +197,15 @@ export interface OutboxFailedEvent {
   rolledBack: boolean;
 }
 
+export interface OutboxCompletedEvent {
+  outboxId: number;
+  actionType: string;
+  issueId: string | null;
+  issueNumber: number | null;
+  repoFullName: string | null;
+  summary: string;
+}
+
 export interface ToastItem {
   id: string;
   kind: 'info' | 'success' | 'warning' | 'error';
@@ -189,4 +213,5 @@ export interface ToastItem {
   message?: string;
   retryLabel?: string;
   onRetry?: () => void;
+  durationMs?: number;
 }

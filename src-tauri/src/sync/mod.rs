@@ -16,9 +16,9 @@ use crate::db::{outbox, queries, Database};
 use crate::error::{AppError, AppResult, SyncError};
 use crate::github::GitHubClient;
 use crate::models::{
-    AddCommentPayload, BoardColumn, CreateIssuePayload, Issue, MoveStatusPayload,
-    OutboxFailedEvent, Repository, SyncConfig, SyncMode, SyncReport, SyncState, SyncStatusEvent,
-    UpdateIssuePayload,
+    AddCommentPayload, BoardColumn, CreateIssuePayload, Issue, IssueState, MoveStatusPayload,
+    OutboxCompletedEvent, OutboxFailedEvent, Repository, SyncConfig, SyncMode, SyncReport,
+    SyncState, SyncStatusEvent, UpdateIssuePayload,
 };
 use crate::sync::hybrid::HybridBackend;
 use crate::sync::labels::LabelsBackend;
@@ -269,17 +269,36 @@ impl SyncEngine {
         let synced_repos = batch.synced_repos;
 
         self.db.with_conn(|conn| {
-            for repo in &batch.repositories {
-                queries::upsert_repository(conn, repo, None)?;
-            }
-            for issue in &batch.issues {
-                queries::upsert_issue(conn, issue)?;
-            }
+            queries::upsert_repositories_batch(conn, &batch.repositories)?;
+            queries::upsert_issues_batch(conn, &batch.issues)?;
             if let (Some(ref key), Some(ref next_cursor)) = (&cursor_key, &batch.next_cursor) {
                 queries::set_setting(conn, key, next_cursor)?;
             }
             Ok(())
         })?;
+
+        // 4. Refresh cached open mention issue IDs (includes comment mentions via GitHub Search API).
+        if let Ok(auth_state) = auth::auth_status(&self.db, &self.github).await {
+            if let Some(username) = auth_state.username.filter(|u| !u.trim().is_empty()) {
+                match self
+                    .github
+                    .search_mentioned_open_issue_ids(&token, &username)
+                    .await
+                {
+                    Ok(mentioned_ids) => {
+                        if let Err(err) = self
+                            .db
+                            .with_conn(|conn| queries::save_mentioned_issue_ids(conn, &mentioned_ids))
+                        {
+                            warn!("Failed to persist mentioned_issue_ids: {err}");
+                        }
+                    }
+                    Err(err) => {
+                        warn!("Mention search skipped for @{username}: {err}");
+                    }
+                }
+            }
+        }
 
         let synced_at = Utc::now().to_rfc3339();
         let rl = self.github.rate_limit();
@@ -313,10 +332,13 @@ impl SyncEngine {
                 .await;
 
             match delivery {
-                Ok(()) => {
+                Ok(completed_event) => {
                     self.db
                         .with_conn(|conn| outbox::mark_completed(conn, job.id))?;
                     processed += 1;
+                    if let Some(handle) = app {
+                        let _ = handle.emit("outbox:completed", completed_event);
+                    }
                 }
                 Err(err) => {
                     failed += 1;
@@ -357,7 +379,7 @@ impl SyncEngine {
         backend: &dyn StatusBackend,
         token: &str,
         config: &SyncConfig,
-    ) -> AppResult<()> {
+    ) -> AppResult<OutboxCompletedEvent> {
         match job.action_type.as_str() {
             outbox::ACTION_MOVE_STATUS => {
                 let payload: MoveStatusPayload = serde_json::from_str(&job.payload_json)?;
@@ -367,7 +389,26 @@ impl SyncEngine {
                 backend
                     .move_item_status(&payload.issue_id, &target_col)
                     .await?;
-                Ok(())
+
+                let issue_meta = self
+                    .db
+                    .with_conn(|conn| queries::get_issue_by_id(conn, &payload.issue_id))
+                    .ok();
+                let issue_number = issue_meta.as_ref().map(|i| i.number);
+                let repo_full_name = issue_meta.map(|i| i.repo_full_name);
+                let summary = match issue_number {
+                    Some(num) => format!("Moved #{num} to {}", target_col.name),
+                    None => "Synced to GitHub".to_string(),
+                };
+
+                Ok(OutboxCompletedEvent {
+                    outbox_id: job.id,
+                    action_type: job.action_type.clone(),
+                    issue_id: Some(payload.issue_id),
+                    issue_number,
+                    repo_full_name,
+                    summary,
+                })
             }
             outbox::ACTION_CREATE_ISSUE => {
                 let payload: CreateIssuePayload = serde_json::from_str(&job.payload_json)?;
@@ -439,7 +480,16 @@ impl SyncEngine {
                 self.db.with_conn(|conn| {
                     queries::replace_local_issue(conn, &payload.local_issue_id, &domain_issue)
                 })?;
-                Ok(())
+
+                let issue_number = domain_issue.number;
+                Ok(OutboxCompletedEvent {
+                    outbox_id: job.id,
+                    action_type: job.action_type.clone(),
+                    issue_id: Some(domain_issue.id),
+                    issue_number: Some(issue_number),
+                    repo_full_name: Some(domain_issue.repo_full_name),
+                    summary: format!("Created #{issue_number}"),
+                })
             }
             outbox::ACTION_UPDATE_ISSUE => {
                 let payload: UpdateIssuePayload = serde_json::from_str(&job.payload_json)?;
@@ -460,7 +510,22 @@ impl SyncEngine {
                         .move_item_status(&payload.issue_id, &target_col)
                         .await?;
                 }
-                Ok(())
+
+                let num = payload.issue_number;
+                let summary = match payload.patch.state {
+                    Some(IssueState::Closed) => format!("Closed #{num}"),
+                    Some(IssueState::Open) => format!("Reopened #{num}"),
+                    None => format!("Updated #{num}"),
+                };
+
+                Ok(OutboxCompletedEvent {
+                    outbox_id: job.id,
+                    action_type: job.action_type.clone(),
+                    issue_id: Some(payload.issue_id),
+                    issue_number: Some(num),
+                    repo_full_name: Some(payload.repo_full_name),
+                    summary,
+                })
             }
             outbox::ACTION_ADD_COMMENT => {
                 let payload: AddCommentPayload = serde_json::from_str(&job.payload_json)?;
@@ -482,7 +547,16 @@ impl SyncEngine {
                     }
                     queries::insert_issue_comment(conn, &payload.issue_id, &comment)
                 })?;
-                Ok(())
+
+                let num = payload.issue_number;
+                Ok(OutboxCompletedEvent {
+                    outbox_id: job.id,
+                    action_type: job.action_type.clone(),
+                    issue_id: Some(payload.issue_id),
+                    issue_number: Some(num),
+                    repo_full_name: Some(payload.repo_full_name),
+                    summary: format!("Commented on #{num}"),
+                })
             }
             unknown => Err(AppError::Sync(format!(
                 "Unsupported outbox action_type: {unknown}"

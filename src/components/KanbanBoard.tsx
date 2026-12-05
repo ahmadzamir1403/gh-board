@@ -16,9 +16,13 @@ import type { Issue } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
 import { CloseDropZone } from './CloseDropZone';
 import { CloseIssueModal } from './CloseIssueModal';
+import { ClosedIssuesDrawer } from './ClosedIssuesDrawer';
 import { IssueRow } from './IssueRow';
 import { KanbanColumn } from './KanbanColumn';
 import { PinnedBar } from './PinnedBar';
+import { QuickFilterBar } from './QuickFilterBar';
+
+const EMPTY_ISSUES: Issue[] = [];
 
 const boardCollisionDetection: CollisionDetection = (args) => {
   const pointerCollisions = pointerWithin(args);
@@ -119,8 +123,9 @@ export function KanbanBoard() {
       onDragEnd={handleDragEnd}
       onDragCancel={handleDragCancel}
     >
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
         <PinnedBar />
+        <QuickFilterBar />
 
         <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden px-4 py-3.5">
           <div className="flex h-full min-w-max gap-3.5">
@@ -128,13 +133,15 @@ export function KanbanBoard() {
               <KanbanColumn
                 key={column.id}
                 column={column}
-                issues={issuesByColumn.get(column.id) ?? []}
+                issues={issuesByColumn.get(column.id) ?? EMPTY_ISSUES}
                 cardDisplayMode={cardDisplayMode}
               />
             ))}
             <CloseDropZone isDragging={activeIssue !== null} />
           </div>
         </div>
+
+        <ClosedIssuesDrawer />
       </div>
 
       <CloseIssueModal />

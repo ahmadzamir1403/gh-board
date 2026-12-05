@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import {
+  Archive,
   AtSign,
   ChevronDown,
   ChevronRight,
@@ -13,18 +14,19 @@ import {
   Search,
   UserCheck,
 } from 'lucide-react';
-import type { QuickView, Repository } from '../lib/types';
+import type { QuickView, Repository, ViewCounts } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
 
 const QUICK_VIEWS: Array<{
   id: QuickView;
+  countKey: keyof ViewCounts;
   label: string;
   icon: typeof LayoutGrid;
 }> = [
-  { id: 'board', label: 'Board', icon: LayoutGrid },
-  { id: 'my_issues', label: 'My issues', icon: CircleDot },
-  { id: 'assigned', label: 'Assigned', icon: UserCheck },
-  { id: 'mentions', label: 'Mentions', icon: AtSign },
+  { id: 'board', countKey: 'board', label: 'Board', icon: LayoutGrid },
+  { id: 'my_issues', countKey: 'myIssues', label: 'My issues', icon: CircleDot },
+  { id: 'assigned', countKey: 'assigned', label: 'Assigned', icon: UserCheck },
+  { id: 'mentions', countKey: 'mentions', label: 'Mentions', icon: AtSign },
 ];
 
 export function Sidebar() {
@@ -38,6 +40,8 @@ export function Sidebar() {
   const openCommandPalette = useBoardStore((s) => s.openCommandPalette);
   const openSettingsModal = useBoardStore((s) => s.openSettingsModal);
   const setActiveView = useBoardStore((s) => s.setActiveView);
+  const isClosedDrawerOpen = useBoardStore((s) => s.isClosedDrawerOpen);
+  const openClosedDrawer = useBoardStore((s) => s.openClosedDrawer);
   const collapsedOrgs = useBoardStore((s) => s.collapsedOrgs);
   const toggleOrgCollapsed = useBoardStore((s) => s.toggleOrgCollapsed);
 
@@ -114,6 +118,7 @@ export function Sidebar() {
             {QUICK_VIEWS.map((view) => {
               const Icon = view.icon;
               const isActive = filter.quickView === view.id;
+              const count = snapshot.viewCounts?.[view.countKey] ?? 0;
               return (
                 <li key={view.id}>
                   <button
@@ -136,15 +141,43 @@ export function Sidebar() {
                       />
                       <span>{view.label}</span>
                     </span>
-                    {isActive && (
-                      <span className="tabular-nums text-[13px] text-[var(--text-muted)]">
-                        {snapshot.issues.length}
-                      </span>
-                    )}
+                    <span
+                      className={[
+                        'tabular-nums text-[13px]',
+                        isActive ? 'text-[var(--text-secondary)]' : 'text-[var(--text-muted)]',
+                      ].join(' ')}
+                    >
+                      {count}
+                    </span>
                   </button>
                 </li>
               );
             })}
+            <li className="pt-1">
+              <button
+                type="button"
+                onClick={() => void openClosedDrawer()}
+                aria-expanded={isClosedDrawerOpen}
+                className={[
+                  'flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-[13px] ui-transition-colors',
+                  isClosedDrawerOpen
+                    ? 'bg-[var(--bg-surface-active)] font-medium text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]',
+                ].join(' ')}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Archive
+                    className={[
+                      'h-4 w-4 shrink-0',
+                      isClosedDrawerOpen
+                        ? 'text-[var(--accent-hover)]'
+                        : 'text-[var(--text-muted)]',
+                    ].join(' ')}
+                  />
+                  <span>Recently closed</span>
+                </span>
+              </button>
+            </li>
           </ul>
         </nav>
 

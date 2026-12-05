@@ -18,6 +18,7 @@ import type {
   CardDisplayMode,
   CreateIssueInput,
   DeviceCodePrompt,
+  FilterPreset,
   Issue,
   IssueComment,
   IssueDetail,
@@ -35,6 +36,7 @@ const DEFAULT_FILTER: BoardFilter = {
   repoIds: [],
   labels: [],
   assignee: null,
+  unassigned: false,
   showHiddenRepos: false,
 };
 
@@ -44,7 +46,7 @@ function getInitialActiveView(): ActiveView {
   return params.get('mode') === 'showcase' ? 'showcase' : 'workspace';
 }
 
-function extractErrorMessage(err: unknown, fallback: string): string {
+export function extractErrorMessage(err: unknown, fallback: string): string {
   if (typeof err === 'string' && err.trim().length > 0) return err;
   if (err instanceof Error && err.message.trim().length > 0) return err.message;
   if (err && typeof err === 'object' && 'message' in err) {
@@ -52,6 +54,55 @@ function extractErrorMessage(err: unknown, fallback: string): string {
     if (typeof msg === 'string' && msg.trim().length > 0) return msg;
   }
   return fallback;
+}
+
+const FILTER_PRESETS_STORAGE_KEY = 'gh-board:filter-presets:v1';
+
+function loadFilterPresets(): FilterPreset[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(FILTER_PRESETS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is FilterPreset =>
+        Boolean(
+          item &&
+            typeof item === 'object' &&
+            typeof (item as FilterPreset).id === 'string' &&
+            typeof (item as FilterPreset).name === 'string' &&
+            (item as FilterPreset).filter &&
+            typeof (item as FilterPreset).filter === 'object',
+        ),
+    ).map((item) => ({
+      id: item.id,
+      name: item.name,
+      filter: {
+        labels: Array.isArray(item.filter.labels)
+          ? item.filter.labels.filter((l): l is string => typeof l === 'string')
+          : [],
+        assignee:
+          typeof item.filter.assignee === 'string' ? item.filter.assignee : null,
+        unassigned: Boolean(item.filter.unassigned),
+        repoIds: Array.isArray(item.filter.repoIds)
+          ? item.filter.repoIds.filter((r): r is string => typeof r === 'string')
+          : [],
+        search: typeof item.filter.search === 'string' ? item.filter.search : '',
+      },
+    }));
+  } catch {
+    return [];
+  }
+}
+
+function saveFilterPresets(presets: FilterPreset[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(FILTER_PRESETS_STORAGE_KEY, JSON.stringify(presets));
+  } catch {
+    // Ignore storage quota or private-mode failures
+  }
 }
 
 const UI_FOLDERS_STORAGE_KEY = 'gh-board:ui-folders:v1';
@@ -103,9 +154,18 @@ function saveUiFoldersState(state: UiFoldersState): void {
 }
 
 const initialFolders = loadUiFoldersState();
+const initialFilterPresets = loadFilterPresets();
 
 let listenersAttached = false;
 let toastSeq = 0;
+const toastTimers = new Map<string, number>();
+
+// Coalesce burst outbox:completed events (3+ within 1.5s -> single summary toast)
+const OUTBOX_COALESCE_WINDOW_MS = 1500;
+const OUTBOX_COALESCED_TOAST_ID = 'outbox-completed-coalesced';
+let outboxBurstCount = 0;
+let outboxBurstToastIds: string[] = [];
+let outboxBurstResetTimer: number | null = null;
 
 export interface BoardStoreState {
   snapshot: BoardSnapshot;
@@ -119,6 +179,10 @@ export interface BoardStoreState {
   createModalDefaultColumnId: string | null;
   isSettingsModalOpen: boolean;
   isCommandPaletteOpen: boolean;
+  isClosedDrawerOpen: boolean;
+  closedIssues: Issue[];
+  isLoadingClosed: boolean;
+  filterPresets: FilterPreset[];
   pendingCloseIssueId: string | null;
   collapsedOrgs: Record<string, boolean>;
   collapsedRepos: Record<string, boolean>;
@@ -139,6 +203,17 @@ export interface BoardStoreState {
   importCustomBackground: (file: File) => Promise<void>;
   removeCustomBackground: () => Promise<void>;
   setFilter: (patch: Partial<BoardFilter>) => Promise<void>;
+  toggleLabelFilter: (label: string) => Promise<void>;
+  setAssigneeFilter: (login: string | null) => Promise<void>;
+  toggleUnassignedFilter: () => Promise<void>;
+  clearQuickFilters: () => Promise<void>;
+  saveFilterPreset: (name: string) => FilterPreset | null;
+  applyFilterPreset: (id: string) => Promise<void>;
+  deleteFilterPreset: (id: string) => void;
+  openClosedDrawer: () => Promise<void>;
+  closeClosedDrawer: () => void;
+  refreshClosedIssues: () => Promise<void>;
+  reopenIssue: (issueId: string) => Promise<void>;
   toggleRepoFilter: (repoId: string) => Promise<void>;
   toggleRepoHidden: (repoId: string) => Promise<void>;
   toggleOrgCollapsed: (owner: string) => void;
@@ -186,6 +261,10 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   createModalDefaultColumnId: null,
   isSettingsModalOpen: false,
   isCommandPaletteOpen: false,
+  isClosedDrawerOpen: false,
+  closedIssues: [],
+  isLoadingClosed: false,
+  filterPresets: initialFilterPresets,
   pendingCloseIssueId: null,
   collapsedOrgs: initialFolders.collapsedOrgs,
   collapsedRepos: initialFolders.collapsedRepos,
@@ -225,6 +304,40 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
           },
         });
         void get().refreshSnapshot();
+      });
+      void api.onOutboxCompleted((evt) => {
+        outboxBurstCount += 1;
+        if (typeof window !== 'undefined') {
+          if (outboxBurstResetTimer !== null) {
+            window.clearTimeout(outboxBurstResetTimer);
+          }
+          outboxBurstResetTimer = window.setTimeout(() => {
+            outboxBurstCount = 0;
+            outboxBurstToastIds = [];
+            outboxBurstResetTimer = null;
+          }, OUTBOX_COALESCE_WINDOW_MS);
+        }
+
+        if (outboxBurstCount >= 3) {
+          for (const prevId of outboxBurstToastIds) {
+            get().dismissToast(prevId);
+          }
+          outboxBurstToastIds = [];
+          get().pushToast({
+            id: OUTBOX_COALESCED_TOAST_ID,
+            kind: 'success',
+            title: `Synced ${outboxBurstCount} changes to GitHub`,
+            durationMs: 3200,
+          });
+        } else {
+          const id = get().pushToast({
+            kind: 'success',
+            title: evt.summary,
+            message: evt.repoFullName ?? undefined,
+            durationMs: 3200,
+          });
+          outboxBurstToastIds.push(id);
+        }
       });
     }
 
@@ -429,6 +542,122 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       const message = extractErrorMessage(err, 'Unable to apply filter');
       get().pushToast({ kind: 'error', title: 'Filter error', message });
     }
+  },
+
+  toggleLabelFilter: async (label) => {
+    const current = get().filter.labels;
+    const lower = label.toLowerCase();
+    const exists = current.some((l) => l.toLowerCase() === lower);
+    const nextLabels = exists
+      ? current.filter((l) => l.toLowerCase() !== lower)
+      : [...current, label];
+    await get().setFilter({ labels: nextLabels });
+  },
+
+  setAssigneeFilter: async (login) => {
+    const trimmed = login?.trim() || null;
+    await get().setFilter({
+      assignee: trimmed,
+      unassigned: trimmed ? false : get().filter.unassigned,
+    });
+  },
+
+  toggleUnassignedFilter: async () => {
+    const nextUnassigned = !get().filter.unassigned;
+    await get().setFilter({
+      unassigned: nextUnassigned,
+      assignee: nextUnassigned ? null : get().filter.assignee,
+    });
+  },
+
+  clearQuickFilters: async () => {
+    await get().setFilter({
+      labels: [],
+      assignee: null,
+      unassigned: false,
+      search: '',
+    });
+  },
+
+  saveFilterPreset: (name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return null;
+    const { filter, filterPresets } = get();
+    const preset: FilterPreset = {
+      id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name: trimmed,
+      filter: {
+        labels: [...filter.labels],
+        assignee: filter.assignee,
+        unassigned: Boolean(filter.unassigned),
+        repoIds: [...filter.repoIds],
+        search: filter.search,
+      },
+    };
+    const nextPresets = [...filterPresets, preset];
+    saveFilterPresets(nextPresets);
+    set({ filterPresets: nextPresets });
+    get().pushToast({
+      kind: 'success',
+      title: `Saved preset "${trimmed}"`,
+      durationMs: 3200,
+    });
+    return preset;
+  },
+
+  applyFilterPreset: async (id) => {
+    const preset = get().filterPresets.find((p) => p.id === id);
+    if (!preset) return;
+    await get().setFilter({
+      labels: [...preset.filter.labels],
+      assignee: preset.filter.assignee ?? null,
+      unassigned: Boolean(preset.filter.unassigned),
+      repoIds: [...preset.filter.repoIds],
+      search: preset.filter.search,
+    });
+  },
+
+  deleteFilterPreset: (id) => {
+    const nextPresets = get().filterPresets.filter((p) => p.id !== id);
+    saveFilterPresets(nextPresets);
+    set({ filterPresets: nextPresets });
+  },
+
+  openClosedDrawer: async () => {
+    set({ isClosedDrawerOpen: true });
+    await get().refreshClosedIssues();
+  },
+
+  closeClosedDrawer: () => {
+    set({ isClosedDrawerOpen: false });
+  },
+
+  refreshClosedIssues: async () => {
+    set({ isLoadingClosed: true });
+    try {
+      const closedIssues = await api.getRecentlyClosedIssues(
+        get().filter.repoIds,
+        50,
+      );
+      set({ closedIssues, isLoadingClosed: false });
+    } catch (err) {
+      set({ isLoadingClosed: false });
+      const message = extractErrorMessage(err, 'Unable to load recently closed issues');
+      get().pushToast({
+        kind: 'error',
+        title: 'Closed issues load failed',
+        message,
+      });
+    }
+  },
+
+  reopenIssue: async (issueId) => {
+    const updated = await get().updateIssue(issueId, { state: 'OPEN' });
+    if (!updated) return;
+    set((state) => ({
+      closedIssues: state.closedIssues.filter((i) => i.id !== issueId),
+    }));
+    await get().refreshSnapshot();
   },
 
   toggleRepoFilter: async (repoId) => {
@@ -764,11 +993,6 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         }
       }
       await get().refreshSnapshot();
-      get().pushToast({
-        kind: 'success',
-        title: `Closed #${targetIssue.number}`,
-        message: `${targetIssue.repoFullName}: ${targetIssue.title}`,
-      });
     } catch (err) {
       set({
         snapshot: prevSnapshot,
@@ -785,11 +1009,6 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       const created = await api.createIssue(input);
       await get().refreshSnapshot();
       set({ isCreateModalOpen: false, createModalDefaultColumnId: null });
-      get().pushToast({
-        kind: 'success',
-        title: `Created #${created.number}`,
-        message: `${created.repoFullName}: ${created.title}`,
-      });
       return created;
     } catch (err) {
       const message = extractErrorMessage(err, 'Unable to create issue');
@@ -1053,19 +1272,45 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
 
   pushToast: (toast) => {
     const id = toast.id ?? `toast-${++toastSeq}-${Date.now()}`;
-    const item: ToastItem = { ...toast, id };
-    set((state) => ({
-      toasts: [...state.toasts.slice(-4), item],
-    }));
-    if (toast.kind !== 'error' && typeof window !== 'undefined') {
-      window.setTimeout(() => {
-        get().dismissToast(id);
-      }, 4500);
+    const durationMs =
+      toast.durationMs ??
+      (toast.kind === 'error'
+        ? undefined
+        : toast.kind === 'success'
+          ? 3200
+          : 4500);
+    const item: ToastItem = { ...toast, id, durationMs };
+    set((state) => {
+      const withoutDup = state.toasts.filter((t) => t.id !== id);
+      return {
+        toasts: [...withoutDup.slice(-4), item],
+      };
+    });
+    if (typeof window !== 'undefined') {
+      const prevTimer = toastTimers.get(id);
+      if (prevTimer !== undefined) {
+        window.clearTimeout(prevTimer);
+        toastTimers.delete(id);
+      }
+      if (durationMs !== undefined && durationMs > 0) {
+        const timerId = window.setTimeout(() => {
+          toastTimers.delete(id);
+          get().dismissToast(id);
+        }, durationMs);
+        toastTimers.set(id, timerId);
+      }
     }
     return id;
   },
 
   dismissToast: (id) => {
+    if (typeof window !== 'undefined') {
+      const prevTimer = toastTimers.get(id);
+      if (prevTimer !== undefined) {
+        window.clearTimeout(prevTimer);
+        toastTimers.delete(id);
+      }
+    }
     set((state) => ({
       toasts: state.toasts.filter((t) => t.id !== id),
     }));

@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { ChevronDown, ChevronRight, FolderGit2 } from 'lucide-react';
 import type { Issue } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
@@ -21,7 +21,11 @@ function formatRelativeTime(iso: string): string {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
-export function RepoGroupCard({ columnId, repoFullName, issues }: RepoGroupCardProps) {
+export const RepoGroupCard = memo(function RepoGroupCard({
+  columnId,
+  repoFullName,
+  issues,
+}: RepoGroupCardProps) {
   const collapseKey = `${columnId}::${repoFullName}`;
   const isCollapsed = useBoardStore((s) => Boolean(s.collapsedRepos[collapseKey]));
   const toggleRepoCardCollapsed = useBoardStore((s) => s.toggleRepoCardCollapsed);
@@ -83,4 +87,4 @@ export function RepoGroupCard({ columnId, repoFullName, issues }: RepoGroupCardP
       )}
     </section>
   );
-}
+});

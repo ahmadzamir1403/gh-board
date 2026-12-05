@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { useDroppable } from '@dnd-kit/core';
 import { Plus } from 'lucide-react';
 import type { BoardColumn, CardDisplayMode, Issue } from '../lib/types';
@@ -26,7 +26,11 @@ function getColumnIndicatorColor(name: string): string {
   return 'var(--text-muted)';
 }
 
-export function KanbanColumn({ column, issues, cardDisplayMode }: KanbanColumnProps) {
+export const KanbanColumn = memo(function KanbanColumn({
+  column,
+  issues,
+  cardDisplayMode,
+}: KanbanColumnProps) {
   const openCreateModal = useBoardStore((s) => s.openCreateModal);
 
   const { isOver, setNodeRef } = useDroppable({
@@ -129,4 +133,4 @@ export function KanbanColumn({ column, issues, cardDisplayMode }: KanbanColumnPr
       </div>
     </section>
   );
-}
+});

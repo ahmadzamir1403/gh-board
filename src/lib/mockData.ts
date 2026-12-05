@@ -545,7 +545,7 @@ export const MOCK_ISSUES: Issue[] = [
     projectItemId: 'PVTI_115',
     parentIssueId: null,
     authorLogin: 'jwu',
-    assignees: [{ login: 'jwu' }],
+    assignees: [],
     labels: [{ name: 'tokens', color: '1d76db' }],
     linkedPrs: [],
     subIssues: [],
@@ -652,6 +652,75 @@ export const MOCK_ISSUES: Issue[] = [
     updatedAt: daysAgo(5),
     isPinned: false,
   },
+  {
+    id: 'iss-401',
+    repoId: 'repo-sales-module',
+    repoFullName: 'Utopiaspace/sales-module',
+    number: 401,
+    title: 'Emit idempotency header on automated retry webhooks',
+    body: 'Verified in staging and rolled out across all billing workers.',
+    state: 'CLOSED',
+    columnId: 'col-in-review',
+    projectItemId: 'PVTI_401',
+    parentIssueId: null,
+    authorLogin: 'mchen',
+    assignees: [{ login: 'mchen' }],
+    labels: [
+      { name: 'billing', color: '1d76db' },
+      { name: 'status:in-review', color: '3b4252' },
+    ],
+    linkedPrs: [],
+    subIssues: [],
+    htmlUrl: 'https://github.com/Utopiaspace/sales-module/issues/401',
+    createdAt: daysAgo(14),
+    updatedAt: hoursAgo(3),
+    isPinned: false,
+  },
+  {
+    id: 'iss-204',
+    repoId: 'repo-ops-dev',
+    repoFullName: 'Utopiaspace/ops-development',
+    number: 204,
+    title: 'Pin Rust toolchain version in CI runner image',
+    body: 'Pinned `1.86.0` across Windows and Linux build matrices.',
+    state: 'CLOSED',
+    columnId: 'col-in-progress',
+    projectItemId: 'PVTI_204',
+    parentIssueId: null,
+    authorLogin: 'sroy',
+    assignees: [{ login: 'sroy' }],
+    labels: [
+      { name: 'ci', color: '5319e7' },
+      { name: 'infra', color: '006b75' },
+    ],
+    linkedPrs: [],
+    subIssues: [],
+    htmlUrl: 'https://github.com/Utopiaspace/ops-development/issues/204',
+    createdAt: daysAgo(16),
+    updatedAt: hoursAgo(11),
+    isPinned: false,
+  },
+  {
+    id: 'iss-54',
+    repoId: 'repo-sync-engine',
+    repoFullName: 'acme-labs/sync-engine',
+    number: 54,
+    title: 'Deduplicate concurrent outbox flush ticks on focus',
+    body: 'Added mutex guard around outbox drain loop so rapid window focus switches do not double-send mutations.',
+    state: 'CLOSED',
+    columnId: 'col-todo',
+    projectItemId: 'PVTI_54',
+    parentIssueId: null,
+    authorLogin: 'kpatel',
+    assignees: [{ login: 'kpatel' }, { login: 'mchen' }],
+    labels: [{ name: 'sync', color: '5319e7' }],
+    linkedPrs: [],
+    subIssues: [],
+    htmlUrl: 'https://github.com/acme-labs/sync-engine/issues/54',
+    createdAt: daysAgo(19),
+    updatedAt: daysAgo(2),
+    isPinned: false,
+  },
 ];
 
 export const MOCK_COMMENTS_BY_ISSUE: Record<string, IssueComment[]> = {
@@ -731,6 +800,15 @@ export const MOCK_SYNC_STATUS: SyncStatusEvent = {
 };
 
 export function createInitialMockSnapshot(): BoardSnapshot {
+  const hiddenIds = new Set(
+    MOCK_REPOSITORIES.filter((r) => r.isHidden).map((r) => r.id),
+  );
+  const visibleOpenIssues = MOCK_ISSUES.filter(
+    (i) => i.state === 'OPEN' && !hiddenIds.has(i.repoId),
+  );
+  const currentUserLower = MOCK_CURRENT_USER.toLowerCase();
+  const handle = `@${currentUserLower}`;
+
   return {
     columns: MOCK_COLUMNS.map((c) => ({ ...c })),
     issues: MOCK_ISSUES.map((i) => ({
@@ -742,12 +820,31 @@ export function createInitialMockSnapshot(): BoardSnapshot {
     })),
     repositories: MOCK_REPOSITORIES.map((r) => ({ ...r })),
     projects: MOCK_PROJECTS.map((p) => ({ ...p })),
-    pinnedIssueIds: MOCK_ISSUES.filter((i) => i.isPinned).map((i) => i.id),
+    pinnedIssueIds: MOCK_ISSUES.filter((i) => i.isPinned && i.state === 'OPEN').map(
+      (i) => i.id,
+    ),
     syncConfig: {
       ...MOCK_SYNC_CONFIG,
       trackedRepoIds: [...MOCK_SYNC_CONFIG.trackedRepoIds],
     },
     syncStatus: { ...MOCK_SYNC_STATUS },
     currentUser: MOCK_CURRENT_USER,
+    viewCounts: {
+      board: visibleOpenIssues.length,
+      myIssues: visibleOpenIssues.filter(
+        (i) => i.authorLogin?.toLowerCase() === currentUserLower,
+      ).length,
+      assigned: visibleOpenIssues.filter((i) =>
+        i.assignees.some((a) => a.login.toLowerCase() === currentUserLower),
+      ).length,
+      mentions: visibleOpenIssues.filter((i) => {
+        const inTitle = i.title.toLowerCase().includes(handle);
+        const inBody = i.body.toLowerCase().includes(handle);
+        const inComments = (MOCK_COMMENTS_BY_ISSUE[i.id] ?? []).some((c) =>
+          c.body.toLowerCase().includes(handle),
+        );
+        return inTitle || inBody || inComments;
+      }).length,
+    },
   };
 }

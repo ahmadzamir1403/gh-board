@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { Suspense, lazy, useEffect } from 'react';
 import { CommandPalette } from './components/CommandPalette';
 import { CreateIssueModal } from './components/CreateIssueModal';
 import { IssueInspector } from './components/IssueInspector';
@@ -9,8 +9,11 @@ import { ToastStack } from './components/ToastStack';
 import { TopBar } from './components/TopBar';
 import { resolveBackgroundUrl } from './lib/appearance';
 import { isTauriRuntime, openExternalUrl } from './lib/tauri';
-import { ShowcaseView } from './stageshow/ShowcaseView';
 import { useBoardStore } from './store/boardStore';
+
+const ShowcaseView = lazy(() =>
+  import('./stageshow/ShowcaseView').then((m) => ({ default: m.ShowcaseView })),
+);
 
 export function App() {
   const activeView = useBoardStore((s) => s.activeView);
@@ -84,7 +87,17 @@ export function App() {
   ]);
 
   if (activeView === 'showcase') {
-    return <ShowcaseView onOpenWorkspace={() => setActiveView('workspace')} />;
+    return (
+      <Suspense
+        fallback={
+          <div className="flex h-screen w-screen items-center justify-center bg-[var(--bg-canvas)] text-[14px] text-[var(--text-secondary)]">
+            Loading interactive showcase...
+          </div>
+        }
+      >
+        <ShowcaseView onOpenWorkspace={() => setActiveView('workspace')} />
+      </Suspense>
+    );
   }
 
   return (

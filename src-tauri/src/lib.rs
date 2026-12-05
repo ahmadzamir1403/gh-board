@@ -72,6 +72,7 @@ pub fn run() {
             commands::issues::update_issue,
             commands::issues::add_issue_comment,
             commands::board::trigger_manual_sync,
+            commands::board::get_recently_closed_issues,
         ])
         .run(tauri::generate_context!())
         .expect("error while running gh-board Tauri application");
