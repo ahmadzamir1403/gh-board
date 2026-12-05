@@ -7,7 +7,7 @@ A fast, local-first, dark-mode desktop Kanban workspace for managing GitHub Issu
 No coding tools needed:
 
 1. Open the [latest release page](https://github.com/ahmadzamir1403/gh-board/releases/latest).
-2. Under **Assets**, click **`gh-board-v0.1.0-windows-x64.zip`** to download it.
+2. Under **Assets**, click **`gh-board-v0.2.0-windows-x64.zip`** to download it.
 3. Right-click the zip file and choose **Extract All...** *(keep all extracted files together in the same folder)*.
 4. Open the extracted folder and double-click **`gh-board.exe`**.
    - *If Windows shows a blue warning popup ("Windows protected your PC"), click **More info**, then **Run anyway**.*
