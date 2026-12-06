@@ -4,16 +4,13 @@ A fast, local-first, dark-mode desktop Kanban workspace for managing GitHub Issu
 
 ## Quick Install (Windows)
 
-No coding tools needed:
+No coding tools or zip files needed:
 
 1. Open the [latest release page](https://github.com/ahmadzamir1403/gh-board/releases/latest).
-2. Under **Assets**, click **`gh-board-v0.3.0-windows-x64.zip`** to download it.
-3. Right-click the zip file and choose **Extract All...** *(keep all extracted files together in the same folder)*.
-4. Open the extracted folder and double-click **`gh-board.exe`**.
+2. Under **Assets**, download **`gh-board_0.3.1_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`gh-board-windows-x64.exe`** for a single-file portable app with zero extra DLLs.
+3. Double-click the downloaded file to install and launch.
    - *If Windows shows a blue warning popup ("Windows protected your PC"), click **More info**, then **Run anyway**.*
-5. Click the **gear icon** (top-right) to sign in to your GitHub account.
-
-*Tip: To add an icon to your Desktop, right-click `gh-board.exe` -> **Send to** -> **Desktop (create shortcut)**.*
+4. Click the **gear icon** (top-right) to sign in to your GitHub account.
 
 ## Features
 
