@@ -60,6 +60,7 @@ pub fn run() {
             commands::auth::auth_set_pat,
             commands::auth::auth_logout,
             commands::auth::open_external_url,
+            commands::drop_paste::drop_issue_link_at_cursor,
             commands::board::get_board_snapshot,
             commands::issues::get_issue_detail,
             commands::board::list_available_repos,

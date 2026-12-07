@@ -107,6 +107,41 @@ function saveFilterPresets(presets: FilterPreset[]): void {
 
 const UI_FOLDERS_STORAGE_KEY = 'gh-board:ui-folders:v1';
 const LAYOUT_STORAGE_KEY = 'gh-board:layout:v1';
+const PREFERENCES_STORAGE_KEY = 'gh-board:preferences:v1';
+
+interface WorkspacePreferences {
+  dragOutsideToPasteLink: boolean;
+}
+
+const DEFAULT_PREFERENCES: WorkspacePreferences = {
+  dragOutsideToPasteLink: true,
+};
+
+function loadPreferences(): WorkspacePreferences {
+  if (typeof window === 'undefined') return { ...DEFAULT_PREFERENCES };
+  try {
+    const raw = window.localStorage.getItem(PREFERENCES_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_PREFERENCES };
+    const parsed = JSON.parse(raw) as Partial<WorkspacePreferences>;
+    return {
+      dragOutsideToPasteLink:
+        typeof parsed.dragOutsideToPasteLink === 'boolean'
+          ? parsed.dragOutsideToPasteLink
+          : DEFAULT_PREFERENCES.dragOutsideToPasteLink,
+    };
+  } catch {
+    return { ...DEFAULT_PREFERENCES };
+  }
+}
+
+function savePreferences(prefs: WorkspacePreferences): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota or private-mode failures
+  }
+}
 
 interface LayoutState {
   isSidebarOpen: boolean;
@@ -213,6 +248,7 @@ function saveUiFoldersState(state: UiFoldersState): void {
 const initialFolders = loadUiFoldersState();
 const initialFilterPresets = loadFilterPresets();
 const initialLayout = loadLayoutState();
+const initialPreferences = loadPreferences();
 
 let listenersAttached = false;
 let hasLoadedClosedOnce = false;
@@ -256,6 +292,7 @@ export interface BoardStoreState {
   deviceCodePrompt: DeviceCodePrompt | null;
   appearance: AppearanceSettings;
   customBackgroundUrl: string | null;
+  dragOutsideToPasteLink: boolean;
 
   init: () => Promise<void>;
   refreshSnapshot: () => Promise<void>;
@@ -264,6 +301,7 @@ export interface BoardStoreState {
   updateAppearance: (patch: Partial<AppearanceSettings>) => void;
   importCustomBackground: (file: File) => Promise<void>;
   removeCustomBackground: () => Promise<void>;
+  setDragOutsideToPasteLink: (enabled: boolean) => void;
   setFilter: (patch: Partial<BoardFilter>) => Promise<void>;
   toggleLabelFilter: (label: string) => Promise<void>;
   setAssigneeFilter: (login: string | null) => Promise<void>;
@@ -345,6 +383,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   deviceCodePrompt: null,
   appearance: loadAppearanceSettings(),
   customBackgroundUrl: null,
+  dragOutsideToPasteLink: initialPreferences.dragOutsideToPasteLink,
 
   init: async () => {
     if (!listenersAttached) {
@@ -607,6 +646,11 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         message,
       });
     }
+  },
+
+  setDragOutsideToPasteLink: (enabled) => {
+    savePreferences({ dragOutsideToPasteLink: enabled });
+    set({ dragOutsideToPasteLink: enabled });
   },
 
   setFilter: async (patch) => {

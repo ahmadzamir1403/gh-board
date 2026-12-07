@@ -206,6 +206,11 @@ export interface OutboxCompletedEvent {
   summary: string;
 }
 
+export interface DropPasteResult {
+  pasted: boolean;
+  reason: string | null;
+}
+
 export interface ToastItem {
   id: string;
   kind: 'info' | 'success' | 'warning' | 'error';

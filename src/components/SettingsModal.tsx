@@ -95,6 +95,7 @@ export function SettingsModal() {
   const isRefreshingCatalog = useBoardStore((s) => s.isRefreshingCatalog);
   const appearance = useBoardStore((s) => s.appearance);
   const customBackgroundUrl = useBoardStore((s) => s.customBackgroundUrl);
+  const dragOutsideToPasteLink = useBoardStore((s) => s.dragOutsideToPasteLink);
 
   const closeSettingsModal = useBoardStore((s) => s.closeSettingsModal);
   const updateSyncConfig = useBoardStore((s) => s.updateSyncConfig);
@@ -103,6 +104,7 @@ export function SettingsModal() {
   const updateAppearance = useBoardStore((s) => s.updateAppearance);
   const importCustomBackground = useBoardStore((s) => s.importCustomBackground);
   const removeCustomBackground = useBoardStore((s) => s.removeCustomBackground);
+  const setDragOutsideToPasteLink = useBoardStore((s) => s.setDragOutsideToPasteLink);
   const importGhCliAuth = useBoardStore((s) => s.importGhCliAuth);
   const setPatAuth = useBoardStore((s) => s.setPatAuth);
   const startDeviceFlowAuth = useBoardStore((s) => s.startDeviceFlowAuth);
@@ -117,9 +119,18 @@ export function SettingsModal() {
   const [isImportingBg, setIsImportingBg] = useState(false);
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
 
+  // Initialize draft settings only on closed -> open transition so background syncs
+  // or remote catalog refreshes do not wipe unsaved edits, repo search, or PAT input.
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
     setDraftConfig({
       ...snapshot.syncConfig,
       trackedRepoIds: [...snapshot.syncConfig.trackedRepoIds],
@@ -715,7 +726,35 @@ export function SettingsModal() {
             )}
           </section>
 
-          {/* Section 3: Sync Mode & Schedule */}
+          {/* Section 3: Workflow & Interactions */}
+          <section
+            aria-label="Workflow and interactions"
+            className="space-y-3 border-t border-[var(--border-subtle)] pt-5"
+          >
+            <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">
+              Workflow & interactions
+            </h3>
+
+            <label className="flex cursor-pointer items-start justify-between gap-4 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2.5 hover:border-[var(--border-strong)] ui-transition-colors">
+              <div className="min-w-0">
+                <span className="block font-medium text-[var(--text-primary)]">
+                  Drag issue outside window to paste link
+                </span>
+                <p className="mt-0.5 text-[13px] leading-snug text-[var(--text-muted)]">
+                  Drag any issue card out of gh-board and drop it onto Orca, a terminal, or an editor to paste its GitHub URL directly without touching your clipboard.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={dragOutsideToPasteLink}
+                onChange={(e) => setDragOutsideToPasteLink(e.target.checked)}
+                aria-label="Drag issue outside window to paste link"
+                className="mt-1 h-4 w-4 shrink-0 cursor-pointer rounded accent-[var(--accent)]"
+              />
+            </label>
+          </section>
+
+          {/* Section 4: Sync Mode & Schedule */}
           <section
             aria-label="Sync mode configuration"
             className="space-y-3 border-t border-[var(--border-subtle)] pt-5"

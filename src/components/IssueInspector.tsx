@@ -21,6 +21,7 @@ import {
   GitPullRequestClosed,
   GitPullRequestDraft,
   ImagePlus,
+  Link2,
   Loader2,
   Pencil,
   Pin,
@@ -190,6 +191,16 @@ export function IssueInspector() {
   // Comment composer state
   const [commentBody, setCommentBody] = useState('');
   const [isSubmittingComment, setIsSubmittingComment] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!issue) return;
@@ -200,6 +211,7 @@ export function IssueInspector() {
     setNewLabelName('');
     setNewAssigneeLogin('');
     setCommentBody('');
+    setCopiedLink(false);
   }, [issue?.id]);
 
   useEffect(() => {
@@ -510,6 +522,46 @@ export function IssueInspector() {
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={async () => {
+              if (!issue.htmlUrl) return;
+              try {
+                await navigator.clipboard.writeText(issue.htmlUrl);
+                setCopiedLink(true);
+                if (copyTimerRef.current !== null) {
+                  window.clearTimeout(copyTimerRef.current);
+                }
+                copyTimerRef.current = window.setTimeout(() => {
+                  setCopiedLink(false);
+                  copyTimerRef.current = null;
+                }, 1600);
+                pushToast({
+                  kind: 'success',
+                  title: `Copied #${issue.number} link`,
+                  durationMs: 2000,
+                });
+              } catch {
+                pushToast({
+                  kind: 'error',
+                  title: 'Copy failed',
+                  message: 'Clipboard access was denied.',
+                });
+              }
+            }}
+            aria-label={`Copy GitHub link for #${issue.number}`}
+            title={copiedLink ? 'Copied!' : 'Copy GitHub link'}
+            className={[
+              'inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[13px] ui-transition-colors',
+              copiedLink
+                ? 'bg-[var(--bg-surface-active)] text-[var(--status-open)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]',
+            ].join(' ')}
+          >
+            {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Link2 className="h-3.5 w-3.5" />}
+            <span>{copiedLink ? 'Copied' : 'Copy link'}</span>
+          </button>
+
           <button
             type="button"
             onClick={() =>

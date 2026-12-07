@@ -1,6 +1,7 @@
-import { memo, type MouseEvent } from 'react';
+import { memo, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useDraggable } from '@dnd-kit/core';
 import {
+  Check,
   CheckCircle2,
   CheckSquare,
   ChevronDown,
@@ -12,6 +13,7 @@ import {
   GitPullRequestClosed,
   GitPullRequestDraft,
   GripVertical,
+  Link2,
   Pin,
 } from 'lucide-react';
 import type { CardDisplayMode, Issue, LinkedPr } from '../lib/types';
@@ -83,6 +85,18 @@ export const IssueRow = memo(function IssueRow({
   const unpinIssue = useBoardStore((s) => s.unpinIssue);
   const subIssuesExpanded = useBoardStore((s) => Boolean(s.expandedSubIssues[issue.id]));
   const toggleSubIssuesExpanded = useBoardStore((s) => s.toggleSubIssuesExpanded);
+  const pushToast = useBoardStore((s) => s.pushToast);
+
+  const [copiedLink, setCopiedLink] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: issue.id,
@@ -112,6 +126,33 @@ export const IssueRow = memo(function IssueRow({
   const handleToggleSubIssues = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     toggleSubIssuesExpanded(issue.id);
+  };
+
+  const handleCopyLink = async (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    if (isOverlay || !issue.htmlUrl) return;
+    try {
+      await navigator.clipboard.writeText(issue.htmlUrl);
+      setCopiedLink(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedLink(false);
+        copyTimerRef.current = null;
+      }, 1600);
+      pushToast({
+        kind: 'success',
+        title: `Copied #${issue.number} link`,
+        durationMs: 2000,
+      });
+    } catch {
+      pushToast({
+        kind: 'error',
+        title: 'Copy failed',
+        message: 'Clipboard access was denied.',
+      });
+    }
   };
 
   if (mode === 'flat') {
@@ -162,21 +203,38 @@ export const IssueRow = memo(function IssueRow({
               {formatRelativeTime(issue.updatedAt)}
             </span>
             {!isOverlay && (
-              <button
-                type="button"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={handleTogglePin}
-                aria-label={issue.isPinned ? `Unpin #${issue.number}` : `Pin #${issue.number}`}
-                title={issue.isPinned ? 'Unpin issue' : 'Pin issue'}
-                className={[
-                  'flex h-6 w-6 items-center justify-center rounded ui-transition-colors',
-                  issue.isPinned
-                    ? 'text-[var(--accent-hover)] hover:bg-[var(--bg-surface-active)]'
-                    : 'text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100',
-                ].join(' ')}
-              >
-                <Pin className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => void handleCopyLink(e)}
+                  aria-label={`Copy GitHub link for #${issue.number}`}
+                  title={copiedLink ? 'Copied!' : 'Copy GitHub link'}
+                  className={[
+                    'flex h-6 w-6 items-center justify-center rounded ui-transition-colors',
+                    copiedLink
+                      ? 'text-[var(--status-open)]'
+                      : 'text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100',
+                  ].join(' ')}
+                >
+                  {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Link2 className="h-3.5 w-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={handleTogglePin}
+                  aria-label={issue.isPinned ? `Unpin #${issue.number}` : `Pin #${issue.number}`}
+                  title={issue.isPinned ? 'Unpin issue' : 'Pin issue'}
+                  className={[
+                    'flex h-6 w-6 items-center justify-center rounded ui-transition-colors',
+                    issue.isPinned
+                      ? 'text-[var(--accent-hover)] hover:bg-[var(--bg-surface-active)]'
+                      : 'text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100',
+                  ].join(' ')}
+                >
+                  <Pin className="h-3.5 w-3.5" />
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -375,21 +433,38 @@ export const IssueRow = memo(function IssueRow({
             </p>
 
             {!isOverlay && (
-              <button
-                type="button"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={handleTogglePin}
-                aria-label={issue.isPinned ? `Unpin #${issue.number}` : `Pin #${issue.number}`}
-                title={issue.isPinned ? 'Unpin issue' : 'Pin issue'}
-                className={[
-                  'mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded ui-transition-colors',
-                  issue.isPinned
-                    ? 'text-[var(--accent-hover)] hover:bg-[var(--bg-surface-active)]'
-                    : 'text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100',
-                ].join(' ')}
-              >
-                <Pin className="h-3 w-3" />
-              </button>
+              <div className="mt-0.5 flex shrink-0 items-center gap-0.5">
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => void handleCopyLink(e)}
+                  aria-label={`Copy GitHub link for #${issue.number}`}
+                  title={copiedLink ? 'Copied!' : 'Copy GitHub link'}
+                  className={[
+                    'flex h-5 w-5 items-center justify-center rounded ui-transition-colors',
+                    copiedLink
+                      ? 'text-[var(--status-open)]'
+                      : 'text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100',
+                  ].join(' ')}
+                >
+                  {copiedLink ? <Check className="h-3 w-3" /> : <Link2 className="h-3 w-3" />}
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={handleTogglePin}
+                  aria-label={issue.isPinned ? `Unpin #${issue.number}` : `Pin #${issue.number}`}
+                  title={issue.isPinned ? 'Unpin issue' : 'Pin issue'}
+                  className={[
+                    'flex h-5 w-5 items-center justify-center rounded ui-transition-colors',
+                    issue.isPinned
+                      ? 'text-[var(--accent-hover)] hover:bg-[var(--bg-surface-active)]'
+                      : 'text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100',
+                  ].join(' ')}
+                >
+                  <Pin className="h-3 w-3" />
+                </button>
+              </div>
             )}
           </div>
 

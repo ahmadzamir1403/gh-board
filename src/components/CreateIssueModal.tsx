@@ -96,9 +96,19 @@ export function CreateIssueModal() {
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const bodyFileInputRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
 
+  // Reset form fields only on closed -> open transition so background GitHub syncs
+  // (which refresh `snapshot` and recreate `availableRepos` / `sortedColumns`) do not
+  // wipe an in-progress issue draft.
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
     const preferredRepo =
       (filter.repoIds.length === 1 &&
         availableRepos.find((r) => r.id === filter.repoIds[0])?.id) ||
@@ -117,6 +127,24 @@ export function CreateIssueModal() {
     setAssigneeInput('');
     setIsSubmitting(false);
   }, [isOpen, defaultColumnId, availableRepos, sortedColumns, filter.repoIds, snapshot.currentUser]);
+
+  // If repositories or columns finish loading after the modal opened while still unset,
+  // populate defaults without clearing any fields the user has already entered.
+  useEffect(() => {
+    if (!isOpen) return;
+    if (!repoId && availableRepos.length > 0) {
+      const preferredRepo =
+        (filter.repoIds.length === 1 &&
+          availableRepos.find((r) => r.id === filter.repoIds[0])?.id) ||
+        availableRepos[0]?.id ||
+        '';
+      if (preferredRepo) setRepoId(preferredRepo);
+    }
+    if (!columnId && sortedColumns.length > 0) {
+      const preferredCol = defaultColumnId ?? sortedColumns[0]?.id ?? '';
+      if (preferredCol) setColumnId(preferredCol);
+    }
+  }, [isOpen, repoId, columnId, defaultColumnId, availableRepos, sortedColumns, filter.repoIds]);
 
   useEffect(() => {
     if (!isOpen) return;

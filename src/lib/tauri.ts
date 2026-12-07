@@ -11,6 +11,7 @@ import type {
   BoardSnapshot,
   CreateIssueInput,
   DeviceCodePrompt,
+  DropPasteResult,
   Issue,
   IssueComment,
   IssueDetail,
@@ -595,6 +596,13 @@ export async function openExternalUrl(url: string): Promise<void> {
     return invoke<void>('open_external_url', { url });
   }
   window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+export async function dropIssueLinkAtCursor(url: string): Promise<DropPasteResult> {
+  if (isTauriRuntime()) {
+    return invoke<DropPasteResult>('drop_issue_link_at_cursor', { url });
+  }
+  return { pasted: false, reason: 'browser_preview' };
 }
 
 export async function proxyGithubImage(url: string): Promise<string> {
