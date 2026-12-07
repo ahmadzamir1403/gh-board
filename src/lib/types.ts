@@ -211,6 +211,22 @@ export interface DropPasteResult {
   reason: string | null;
 }
 
+export interface ExternalDragStateEvent {
+  issueId: string;
+  issueNumber: number;
+  outside: boolean;
+  overValidTarget: boolean;
+}
+
+export interface ExternalDragCompletedEvent {
+  issueId: string;
+  issueNumber: number;
+  repoFullName: string;
+  url: string;
+  pasted: boolean;
+  reason: string | null;
+}
+
 export interface ToastItem {
   id: string;
   kind: 'info' | 'success' | 'warning' | 'error';

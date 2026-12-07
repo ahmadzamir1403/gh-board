@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use tauri::WebviewWindow;
+use tauri::{AppHandle, WebviewWindow};
 
 use crate::error::{AppError, AppResult};
 
@@ -8,6 +8,26 @@ const MAX_DROP_URL_LEN: usize = 2048;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DropPasteResult {
+    pub pasted: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalDragStateEvent {
+    pub issue_id: String,
+    pub issue_number: i64,
+    pub outside: bool,
+    pub over_valid_target: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalDragCompletedEvent {
+    pub issue_id: String,
+    pub issue_number: i64,
+    pub repo_full_name: String,
+    pub url: String,
     pub pasted: bool,
     pub reason: Option<String>,
 }
@@ -69,20 +89,88 @@ pub async fn drop_issue_link_at_cursor(
     }
 }
 
+/// Starts an OS-level cursor watcher while an issue card is being dragged.
+/// When the pointer leaves the `gh-board` window on Windows, displays a native click-through
+/// floating pill next to the cursor anywhere on screen and pastes the issue URL on release.
+#[tauri::command]
+pub fn start_external_drag_watch(
+    app: AppHandle,
+    window: WebviewWindow,
+    issue_id: String,
+    issue_number: i64,
+    repo_full_name: String,
+    url: String,
+) -> AppResult<()> {
+    let clean_url = validate_drop_url(&url)?.to_string();
+
+    #[cfg(target_os = "windows")]
+    {
+        let self_hwnd = window
+            .hwnd()
+            .map(|h| h.0 as usize)
+            .map_err(|e| AppError::InvalidInput(format!("Unable to resolve window handle: {e}")))?;
+
+        win32::start_drag_watch(
+            app,
+            self_hwnd,
+            issue_id,
+            issue_number,
+            repo_full_name,
+            clean_url,
+        );
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, window, issue_id, issue_number, repo_full_name, clean_url);
+        Ok(())
+    }
+}
+
+/// Cancels any active OS-level external drag watcher (e.g. if the user presses Escape).
+#[tauri::command]
+pub fn stop_external_drag_watch() -> AppResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        win32::cancel_active_drag_watch();
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "windows")]
 mod win32 {
     use std::ffi::c_void;
     use std::mem::size_of;
+    use std::ptr;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, Once};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
-    use super::DropPasteResult;
+    use tauri::{AppHandle, Emitter};
+
+    use super::{DropPasteResult, ExternalDragCompletedEvent, ExternalDragStateEvent};
     use crate::error::AppResult;
 
     type HWND = *mut c_void;
+    type HDC = *mut c_void;
+    type HINSTANCE = *mut c_void;
+    type HICON = *mut c_void;
+    type HCURSOR = *mut c_void;
+    type HBRUSH = *mut c_void;
+    type HPEN = *mut c_void;
+    type HFONT = *mut c_void;
+    type HRGN = *mut c_void;
+    type HGDIOBJ = *mut c_void;
+    type HMENU = *mut c_void;
     type BOOL = i32;
 
     const GA_ROOT: u32 = 2;
+    const SM_SWAPBUTTON: i32 = 23;
+    const VK_LBUTTON: i32 = 0x01;
+    const VK_RBUTTON: i32 = 0x02;
+
     const INPUT_MOUSE: u32 = 0;
     const INPUT_KEYBOARD: u32 = 1;
     const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
@@ -90,11 +178,123 @@ mod win32 {
     const KEYEVENTF_KEYUP: u32 = 0x0002;
     const KEYEVENTF_UNICODE: u32 = 0x0004;
 
+    const WS_POPUP: u32 = 0x8000_0000;
+    const WS_EX_TOPMOST: u32 = 0x0000_0008;
+    const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
+    const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+    const WS_EX_LAYERED: u32 = 0x0008_0000;
+    const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+
+    const SW_HIDE: i32 = 0;
+    const SW_SHOWNOACTIVATE: i32 = 4;
+
+    const HWND_TOPMOST: HWND = (-1isize) as HWND;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+
+    const LWA_ALPHA: u32 = 0x0000_0002;
+    const PM_REMOVE: u32 = 0x0001;
+    const WM_PAINT: u32 = 0x000F;
+    const WM_ERASEBKGND: u32 = 0x0014;
+    const GWLP_USERDATA: i32 = -21;
+
+    const PS_SOLID: i32 = 0;
+    const TRANSPARENT_BK: i32 = 1;
+    const FW_SEMIBOLD: i32 = 600;
+    const DEFAULT_CHARSET: u32 = 1;
+    const OUT_DEFAULT_PRECIS: u32 = 0;
+    const CLIP_DEFAULT_PRECIS: u32 = 0;
+    const CLEARTYPE_QUALITY: u32 = 5;
+    const DEFAULT_PITCH: u32 = 0;
+
+    const DT_SINGLELINE: u32 = 0x0020;
+    const DT_VCENTER: u32 = 0x0004;
+    const DT_LEFT: u32 = 0x0000;
+
+    const PILL_WIDTH: i32 = 228;
+    const PILL_HEIGHT: i32 = 34;
+    const PILL_OFFSET_X: i32 = 18;
+    const PILL_OFFSET_Y: i32 = 18;
+
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    struct POINT {
-        x: i32,
-        y: i32,
+    pub(super) struct POINT {
+        pub x: i32,
+        pub y: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub(super) struct RECT {
+        pub left: i32,
+        pub top: i32,
+        pub right: i32,
+        pub bottom: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub(super) struct MSG {
+        hwnd: HWND,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        time: u32,
+        pt: POINT,
+    }
+
+    impl Default for MSG {
+        fn default() -> Self {
+            Self {
+                hwnd: ptr::null_mut(),
+                message: 0,
+                w_param: 0,
+                l_param: 0,
+                time: 0,
+                pt: POINT::default(),
+            }
+        }
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub(super) struct PAINTSTRUCT {
+        hdc: HDC,
+        f_erase: BOOL,
+        rc_paint: RECT,
+        f_restore: BOOL,
+        f_inc_update: BOOL,
+        rgb_reserved: [u8; 32],
+    }
+
+    impl Default for PAINTSTRUCT {
+        fn default() -> Self {
+            Self {
+                hdc: ptr::null_mut(),
+                f_erase: 0,
+                rc_paint: RECT::default(),
+                f_restore: 0,
+                f_inc_update: 0,
+                rgb_reserved: [0u8; 32],
+            }
+        }
+    }
+
+    #[repr(C)]
+    pub(super) struct WNDCLASSEXW {
+        cb_size: u32,
+        style: u32,
+        lpfn_wnd_proc: Option<unsafe extern "system" fn(HWND, u32, usize, isize) -> isize>,
+        cb_cls_extra: i32,
+        cb_wnd_extra: i32,
+        h_instance: HINSTANCE,
+        h_icon: HICON,
+        h_cursor: HCURSOR,
+        hbr_background: HBRUSH,
+        lpsz_menu_name: *const u16,
+        lpsz_class_name: *const u16,
+        h_icon_sm: HICON,
     }
 
     #[repr(C)]
@@ -141,16 +341,437 @@ mod win32 {
         u: INPUT_UNION,
     }
 
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> HINSTANCE;
+    }
+
     #[link(name = "user32")]
     extern "system" {
         fn GetCursorPos(lp_point: *mut POINT) -> BOOL;
+        fn GetWindowRect(hwnd: HWND, lp_rect: *mut RECT) -> BOOL;
         fn WindowFromPoint(point: POINT) -> HWND;
         fn GetAncestor(hwnd: HWND, ga_flags: u32) -> HWND;
         fn GetWindowThreadProcessId(hwnd: HWND, lpdw_process_id: *mut u32) -> u32;
         fn GetClassNameW(hwnd: HWND, lp_class_name: *mut u16, n_max_count: i32) -> i32;
+        fn GetAsyncKeyState(v_key: i32) -> i16;
+        fn GetSystemMetrics(n_index: i32) -> i32;
         fn SetForegroundWindow(hwnd: HWND) -> BOOL;
         fn GetForegroundWindow() -> HWND;
         fn SendInput(c_inputs: u32, p_inputs: *const INPUT, cb_size: i32) -> u32;
+
+        fn RegisterClassExW(lpwcx: *const WNDCLASSEXW) -> u16;
+        fn CreateWindowExW(
+            dw_ex_style: u32,
+            lp_class_name: *const u16,
+            lp_window_name: *const u16,
+            dw_style: u32,
+            x: i32,
+            y: i32,
+            n_width: i32,
+            n_height: i32,
+            h_wnd_parent: HWND,
+            h_menu: HMENU,
+            h_instance: HINSTANCE,
+            lp_param: *mut c_void,
+        ) -> HWND;
+        fn DefWindowProcW(hwnd: HWND, msg: u32, w_param: usize, l_param: isize) -> isize;
+        fn ShowWindow(hwnd: HWND, n_cmd_show: i32) -> BOOL;
+        fn SetWindowPos(
+            hwnd: HWND,
+            hwnd_insert_after: HWND,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> BOOL;
+        fn DestroyWindow(hwnd: HWND) -> BOOL;
+        fn SetLayeredWindowAttributes(
+            hwnd: HWND,
+            cr_key: u32,
+            b_alpha: u8,
+            dw_flags: u32,
+        ) -> BOOL;
+        fn SetWindowRgn(hwnd: HWND, hrgn: HRGN, b_redraw: BOOL) -> i32;
+        fn InvalidateRect(hwnd: HWND, lp_rect: *const RECT, b_erase: BOOL) -> BOOL;
+        fn BeginPaint(hwnd: HWND, lp_paint: *mut PAINTSTRUCT) -> HDC;
+        fn EndPaint(hwnd: HWND, lp_paint: *const PAINTSTRUCT) -> BOOL;
+        fn DrawTextW(
+            hdc: HDC,
+            lpch_text: *const u16,
+            cch_text: i32,
+            lprc: *mut RECT,
+            format: u32,
+        ) -> i32;
+        fn PeekMessageW(
+            lp_msg: *mut MSG,
+            hwnd: HWND,
+            w_msg_filter_min: u32,
+            w_msg_filter_max: u32,
+            w_remove_msg: u32,
+        ) -> BOOL;
+        fn TranslateMessage(lp_msg: *const MSG) -> BOOL;
+        fn DispatchMessageW(lp_msg: *const MSG) -> isize;
+        #[cfg(target_pointer_width = "64")]
+        fn SetWindowLongPtrW(hwnd: HWND, n_index: i32, dw_new_long: isize) -> isize;
+        #[cfg(target_pointer_width = "64")]
+        fn GetWindowLongPtrW(hwnd: HWND, n_index: i32) -> isize;
+        #[cfg(target_pointer_width = "32")]
+        fn SetWindowLongW(hwnd: HWND, n_index: i32, dw_new_long: isize) -> isize;
+        #[cfg(target_pointer_width = "32")]
+        fn GetWindowLongW(hwnd: HWND, n_index: i32) -> isize;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateSolidBrush(color: u32) -> HBRUSH;
+        fn CreatePen(i_style: i32, c_width: i32, color: u32) -> HPEN;
+        fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> HRGN;
+        fn RoundRect(
+            hdc: HDC,
+            left: i32,
+            top: i32,
+            right: i32,
+            bottom: i32,
+            width: i32,
+            height: i32,
+        ) -> BOOL;
+        fn Ellipse(hdc: HDC, left: i32, top: i32, right: i32, bottom: i32) -> BOOL;
+        fn SelectObject(hdc: HDC, h: HGDIOBJ) -> HGDIOBJ;
+        fn DeleteObject(ho: HGDIOBJ) -> BOOL;
+        fn SetBkMode(hdc: HDC, mode: i32) -> i32;
+        fn SetTextColor(hdc: HDC, color: u32) -> u32;
+        fn CreateFontW(
+            c_height: i32,
+            c_width: i32,
+            c_escapement: i32,
+            c_orientation: i32,
+            c_weight: i32,
+            b_italic: u32,
+            b_underline: u32,
+            b_strike_out: u32,
+            i_char_set: u32,
+            i_out_precision: u32,
+            i_clip_precision: u32,
+            i_quality: u32,
+            i_pitch_and_family: u32,
+            psz_face_name: *const u16,
+        ) -> HFONT;
+    }
+
+    #[inline]
+    fn rgb(r: u8, g: u8, b: u8) -> u32 {
+        (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    unsafe fn set_user_data(hwnd: HWND, data: isize) {
+        #[cfg(target_pointer_width = "64")]
+        {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, data);
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            SetWindowLongW(hwnd, GWLP_USERDATA, data);
+        }
+    }
+
+    unsafe fn get_user_data(hwnd: HWND) -> isize {
+        #[cfg(target_pointer_width = "64")]
+        {
+            GetWindowLongPtrW(hwnd, GWLP_USERDATA)
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            GetWindowLongW(hwnd, GWLP_USERDATA)
+        }
+    }
+
+    struct PillPaintState {
+        label_valid: Vec<u16>,
+        label_muted: Vec<u16>,
+        over_valid_target: bool,
+    }
+
+    static PILL_CLASS_ONCE: Once = Once::new();
+    static ACTIVE_WATCH: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+    unsafe extern "system" fn pill_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        w_param: usize,
+        l_param: isize,
+    ) -> isize {
+        match msg {
+            WM_ERASEBKGND => 1,
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                if !hdc.is_null() {
+                    let state_ptr = get_user_data(hwnd) as *const PillPaintState;
+                    let over_valid = if !state_ptr.is_null() {
+                        (*state_ptr).over_valid_target
+                    } else {
+                        true
+                    };
+
+                    let bg_color = rgb(19, 24, 33);
+                    let border_color = if over_valid {
+                        rgb(59, 130, 246)
+                    } else {
+                        rgb(82, 92, 108)
+                    };
+                    let dot_color = if over_valid {
+                        rgb(96, 165, 250)
+                    } else {
+                        rgb(132, 144, 160)
+                    };
+                    let text_color = if over_valid {
+                        rgb(240, 244, 248)
+                    } else {
+                        rgb(166, 176, 190)
+                    };
+
+                    let bg_brush = CreateSolidBrush(bg_color);
+                    let border_pen = CreatePen(PS_SOLID, 2, border_color);
+                    let prev_brush = SelectObject(hdc, bg_brush);
+                    let prev_pen = SelectObject(hdc, border_pen);
+                    RoundRect(hdc, 0, 0, PILL_WIDTH, PILL_HEIGHT, PILL_HEIGHT, PILL_HEIGHT);
+
+                    // Accent status dot on the left
+                    let dot_brush = CreateSolidBrush(dot_color);
+                    let dot_pen = CreatePen(PS_SOLID, 1, dot_color);
+                    SelectObject(hdc, dot_brush);
+                    SelectObject(hdc, dot_pen);
+                    Ellipse(hdc, 13, 13, 21, 21);
+
+                    // Crisp Segoe UI text
+                    let face = to_wide("Segoe UI");
+                    let font = CreateFontW(
+                        -13,
+                        0,
+                        0,
+                        0,
+                        FW_SEMIBOLD,
+                        0,
+                        0,
+                        0,
+                        DEFAULT_CHARSET,
+                        OUT_DEFAULT_PRECIS,
+                        CLIP_DEFAULT_PRECIS,
+                        CLEARTYPE_QUALITY,
+                        DEFAULT_PITCH,
+                        face.as_ptr(),
+                    );
+                    let prev_font = SelectObject(hdc, font);
+                    SetBkMode(hdc, TRANSPARENT_BK);
+                    SetTextColor(hdc, text_color);
+
+                    let mut text_rect = RECT {
+                        left: 28,
+                        top: 0,
+                        right: PILL_WIDTH - 12,
+                        bottom: PILL_HEIGHT,
+                    };
+                    if !state_ptr.is_null() {
+                        let label = if over_valid {
+                            &(*state_ptr).label_valid
+                        } else {
+                            &(*state_ptr).label_muted
+                        };
+                        DrawTextW(
+                            hdc,
+                            label.as_ptr(),
+                            (label.len().saturating_sub(1)) as i32,
+                            &mut text_rect,
+                            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+                        );
+                    }
+
+                    SelectObject(hdc, prev_font);
+                    SelectObject(hdc, prev_brush);
+                    SelectObject(hdc, prev_pen);
+                    DeleteObject(font);
+                    DeleteObject(dot_brush);
+                    DeleteObject(dot_pen);
+                    DeleteObject(bg_brush);
+                    DeleteObject(border_pen);
+                }
+                EndPaint(hwnd, &ps);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, w_param, l_param),
+        }
+    }
+
+    fn ensure_pill_class_registered() -> Vec<u16> {
+        let class_name = to_wide("GhBoardDragPillWindow");
+        PILL_CLASS_ONCE.call_once(|| {
+            let h_instance = unsafe { GetModuleHandleW(ptr::null()) };
+            let wc = WNDCLASSEXW {
+                cb_size: size_of::<WNDCLASSEXW>() as u32,
+                style: 0,
+                lpfn_wnd_proc: Some(pill_wnd_proc),
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance,
+                h_icon: ptr::null_mut(),
+                h_cursor: ptr::null_mut(),
+                hbr_background: ptr::null_mut(),
+                lpsz_menu_name: ptr::null(),
+                lpsz_class_name: class_name.as_ptr(),
+                h_icon_sm: ptr::null_mut(),
+            };
+            unsafe {
+                let _ = RegisterClassExW(&wc);
+            }
+        });
+        class_name
+    }
+
+    struct FloatingPill {
+        hwnd: HWND,
+        state: Box<PillPaintState>,
+        visible: bool,
+    }
+
+    impl FloatingPill {
+        fn new(issue_number: i64) -> Option<Self> {
+            let class_name = ensure_pill_class_registered();
+            let h_instance = unsafe { GetModuleHandleW(ptr::null()) };
+            let ex_style = WS_EX_LAYERED
+                | WS_EX_TRANSPARENT
+                | WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE;
+
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    ex_style,
+                    class_name.as_ptr(),
+                    ptr::null(),
+                    WS_POPUP,
+                    -10000,
+                    -10000,
+                    PILL_WIDTH,
+                    PILL_HEIGHT,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    h_instance,
+                    ptr::null_mut(),
+                )
+            };
+            if hwnd.is_null() {
+                return None;
+            }
+
+            let state = Box::new(PillPaintState {
+                label_valid: to_wide(&format!("#{issue_number}  Drop to paste link")),
+                label_muted: to_wide(&format!("#{issue_number}  Move over a window")),
+                over_valid_target: true,
+            });
+
+            unsafe {
+                set_user_data(hwnd, (&*state as *const PillPaintState) as isize);
+                SetLayeredWindowAttributes(hwnd, 0, 242, LWA_ALPHA);
+                let rgn = CreateRoundRectRgn(
+                    0,
+                    0,
+                    PILL_WIDTH + 1,
+                    PILL_HEIGHT + 1,
+                    PILL_HEIGHT,
+                    PILL_HEIGHT,
+                );
+                if !rgn.is_null() {
+                    if SetWindowRgn(hwnd, rgn, 1) == 0 {
+                        DeleteObject(rgn);
+                    }
+                }
+            }
+
+            Some(Self {
+                hwnd,
+                state,
+                visible: false,
+            })
+        }
+
+        fn update_and_show(&mut self, pt: POINT, over_valid_target: bool) {
+            let state_changed = self.state.over_valid_target != over_valid_target;
+            if state_changed {
+                self.state.over_valid_target = over_valid_target;
+            }
+
+            unsafe {
+                let flags = if self.visible {
+                    SWP_NOSIZE | SWP_NOACTIVATE
+                } else {
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
+                };
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    pt.x + PILL_OFFSET_X,
+                    pt.y + PILL_OFFSET_Y,
+                    0,
+                    0,
+                    flags,
+                );
+                if !self.visible {
+                    ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                    self.visible = true;
+                    InvalidateRect(self.hwnd, ptr::null(), 0);
+                } else if state_changed {
+                    InvalidateRect(self.hwnd, ptr::null(), 0);
+                }
+            }
+        }
+
+        fn hide(&mut self) {
+            if self.visible {
+                unsafe {
+                    ShowWindow(self.hwnd, SW_HIDE);
+                }
+                self.visible = false;
+            }
+        }
+
+        fn pump_messages(&self) {
+            let mut msg = MSG::default();
+            while unsafe { PeekMessageW(&mut msg, self.hwnd, 0, 0, PM_REMOVE) } != 0 {
+                unsafe {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+    }
+
+    impl Drop for FloatingPill {
+        fn drop(&mut self) {
+            if !self.hwnd.is_null() {
+                unsafe {
+                    set_user_data(self.hwnd, 0);
+                    DestroyWindow(self.hwnd);
+                }
+                self.hwnd = ptr::null_mut();
+            }
+        }
+    }
+
+    fn is_primary_mouse_down() -> bool {
+        let vk = unsafe {
+            if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+                VK_RBUTTON
+            } else {
+                VK_LBUTTON
+            }
+        };
+        (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0
     }
 
     fn window_class_name(hwnd: HWND) -> String {
@@ -191,6 +812,177 @@ mod win32 {
                 | "Shell_SecondaryTrayWnd"
                 | "NotifyIconOverflowWindow"
         )
+    }
+
+    fn inspect_point(
+        self_hwnd: HWND,
+        self_root: HWND,
+        self_pid: u32,
+        pt: POINT,
+    ) -> (bool, bool) {
+        let mut rect = RECT::default();
+        let outside_rect = if unsafe { GetWindowRect(self_root, &mut rect) } != 0 {
+            pt.x < rect.left || pt.x >= rect.right || pt.y < rect.top || pt.y >= rect.bottom
+        } else {
+            false
+        };
+
+        let target_hwnd = unsafe { WindowFromPoint(pt) };
+        if target_hwnd.is_null() {
+            return (true, false);
+        }
+
+        let target_root = root_window(target_hwnd);
+        let target_pid = window_pid(target_hwnd);
+        let target_root_pid = window_pid(target_root);
+
+        let is_self = target_root == self_root
+            || target_root == self_hwnd
+            || target_pid == self_pid
+            || target_root_pid == self_pid;
+
+        if is_self && !outside_rect {
+            return (false, false);
+        }
+        if is_self {
+            return (true, false);
+        }
+
+        let class_name = window_class_name(target_root);
+        let valid_target = !is_shell_desktop_class(&class_name);
+        (true, valid_target)
+    }
+
+    pub(super) fn cancel_active_drag_watch() {
+        if let Ok(mut guard) = ACTIVE_WATCH.lock() {
+            if let Some(prev) = guard.take() {
+                prev.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    pub(super) fn start_drag_watch(
+        app: AppHandle,
+        self_hwnd_raw: usize,
+        issue_id: String,
+        issue_number: i64,
+        repo_full_name: String,
+        url: String,
+    ) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = ACTIVE_WATCH.lock() {
+            if let Some(prev) = guard.replace(cancel.clone()) {
+                prev.store(true, Ordering::SeqCst);
+            }
+        }
+
+        thread::spawn(move || {
+            // Skip watcher for keyboard-initiated drags where the mouse button is not pressed.
+            if !is_primary_mouse_down() {
+                return;
+            }
+
+            let self_hwnd = self_hwnd_raw as HWND;
+            let self_root = root_window(self_hwnd);
+            let self_pid = std::process::id();
+
+            let mut pill: Option<FloatingPill> = None;
+            let mut last_outside = false;
+            let mut last_valid = false;
+            let started = Instant::now();
+            let max_duration = Duration::from_secs(90);
+
+            loop {
+                if cancel.load(Ordering::SeqCst) || started.elapsed() > max_duration {
+                    break;
+                }
+
+                let mut pt = POINT::default();
+                let has_pt = unsafe { GetCursorPos(&mut pt) } != 0;
+                let mouse_down = is_primary_mouse_down();
+
+                if !has_pt {
+                    if !mouse_down {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(8));
+                    continue;
+                }
+
+                let (is_outside, over_valid_target) =
+                    inspect_point(self_hwnd, self_root, self_pid, pt);
+
+                if mouse_down {
+                    if is_outside {
+                        if pill.is_none() {
+                            pill = FloatingPill::new(issue_number);
+                        }
+                        if let Some(ref mut p) = pill {
+                            p.update_and_show(pt, over_valid_target);
+                            p.pump_messages();
+                        }
+                    } else if let Some(ref mut p) = pill {
+                        p.hide();
+                        p.pump_messages();
+                    }
+
+                    if is_outside != last_outside || over_valid_target != last_valid {
+                        last_outside = is_outside;
+                        last_valid = over_valid_target;
+                        let _ = app.emit(
+                            "drag-paste:state",
+                            ExternalDragStateEvent {
+                                issue_id: issue_id.clone(),
+                                issue_number,
+                                outside: is_outside,
+                                over_valid_target,
+                            },
+                        );
+                    }
+
+                    thread::sleep(Duration::from_millis(8));
+                    continue;
+                }
+
+                // Mouse button was released!
+                // Destroy the floating pill BEFORE inspecting/clicking the drop target.
+                drop(pill.take());
+
+                if is_outside {
+                    let result = paste_url_at_cursor(self_hwnd_raw, &url).unwrap_or(
+                        DropPasteResult {
+                            pasted: false,
+                            reason: Some("unfocused".to_string()),
+                        },
+                    );
+                    let _ = app.emit(
+                        "drag-paste:completed",
+                        ExternalDragCompletedEvent {
+                            issue_id: issue_id.clone(),
+                            issue_number,
+                            repo_full_name: repo_full_name.clone(),
+                            url: url.clone(),
+                            pasted: result.pasted,
+                            reason: result.reason,
+                        },
+                    );
+                } else if last_outside {
+                    let _ = app.emit(
+                        "drag-paste:state",
+                        ExternalDragStateEvent {
+                            issue_id: issue_id.clone(),
+                            issue_number,
+                            outside: false,
+                            over_valid_target: false,
+                        },
+                    );
+                }
+
+                break;
+            }
+
+            drop(pill);
+        });
     }
 
     pub(super) fn paste_url_at_cursor(self_hwnd_raw: usize, url: &str) -> AppResult<DropPasteResult> {
@@ -371,7 +1163,11 @@ mod tests {
 
     #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
     #[test]
-    fn win32_input_struct_matches_abi_size() {
+    fn win32_structs_match_abi_sizes() {
         assert_eq!(std::mem::size_of::<super::win32::INPUT>(), 40);
+        assert_eq!(std::mem::size_of::<super::win32::RECT>(), 16);
+        assert_eq!(std::mem::size_of::<super::win32::MSG>(), 48);
+        assert_eq!(std::mem::size_of::<super::win32::PAINTSTRUCT>(), 72);
+        assert_eq!(std::mem::size_of::<super::win32::WNDCLASSEXW>(), 80);
     }
 }

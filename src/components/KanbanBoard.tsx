@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DndContext,
   DragOverlay,
@@ -13,8 +13,14 @@ import {
   type DragStartEvent,
 } from '@dnd-kit/core';
 import { Link2 } from 'lucide-react';
-import { dropIssueLinkAtCursor } from '../lib/tauri';
-import type { Issue } from '../lib/types';
+import {
+  isTauriRuntime,
+  onExternalDragCompleted,
+  onExternalDragState,
+  startExternalDragWatch,
+  stopExternalDragWatch,
+} from '../lib/tauri';
+import type { ExternalDragCompletedEvent, Issue } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
 import { CloseDropZone } from './CloseDropZone';
 import { CloseIssueModal } from './CloseIssueModal';
@@ -54,7 +60,10 @@ export function KanbanBoard() {
 
   const [activeIssueId, setActiveIssueId] = useState<string | null>(null);
   const [isDraggingOutside, setIsDraggingOutside] = useState(false);
+  const [isOverValidExternalTarget, setIsOverValidExternalTarget] = useState(false);
   const isDraggingOutsideRef = useRef(false);
+  const activeIssueIdRef = useRef<string | null>(null);
+  const handledExternalDropRef = useRef<string | null>(null);
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -65,10 +74,109 @@ export function KanbanBoard() {
     useSensor(KeyboardSensor),
   );
 
+  const handleExternalDropResult = useCallback(
+    async (evt: ExternalDragCompletedEvent) => {
+      if (evt.pasted) {
+        pushToast({
+          kind: 'success',
+          title: `Pasted #${evt.issueNumber} link`,
+          message: evt.repoFullName,
+          durationMs: 2200,
+        });
+        return;
+      }
+
+      if (evt.reason === 'desktop_or_self') {
+        return;
+      }
+
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(evt.url);
+          pushToast({
+            kind: 'info',
+            title: `Copied #${evt.issueNumber} link`,
+            message:
+              evt.reason === 'unfocused'
+                ? 'Target window could not be focused (may be running as Administrator).'
+                : evt.url,
+            durationMs: 3200,
+          });
+        } catch {
+          // Clipboard unavailable
+        }
+      }
+    },
+    [pushToast],
+  );
+
+  // Listen to Rust OS-level cursor watcher events (reliable outside WebView2 bounds + native floating pill).
   useEffect(() => {
-    if (!activeIssueId || !dragOutsideToPasteLink) {
+    if (!isTauriRuntime()) return;
+
+    let cancelled = false;
+    let unlistenState: (() => void) | null = null;
+    let unlistenCompleted: (() => void) | null = null;
+
+    void onExternalDragState((evt) => {
+      if (cancelled) return;
+      if (activeIssueIdRef.current && evt.issueId !== activeIssueIdRef.current) return;
+      isDraggingOutsideRef.current = evt.outside;
+      setIsDraggingOutside(evt.outside);
+      setIsOverValidExternalTarget(evt.overValidTarget);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenState = fn;
+    });
+
+    void onExternalDragCompleted((evt) => {
+      if (cancelled) return;
+      handledExternalDropRef.current = evt.issueId;
+      window.setTimeout(() => {
+        if (handledExternalDropRef.current === evt.issueId) {
+          handledExternalDropRef.current = null;
+        }
+      }, 400);
+
       isDraggingOutsideRef.current = false;
       setIsDraggingOutside(false);
+      setIsOverValidExternalTarget(false);
+
+      // If WebView2 missed `pointerup` outside the window, cancel dnd-kit cleanly via Escape.
+      if (activeIssueIdRef.current !== null) {
+        activeIssueIdRef.current = null;
+        setActiveIssueId(null);
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            code: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      }
+
+      void handleExternalDropResult(evt);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenCompleted = fn;
+    });
+
+    return () => {
+      cancelled = true;
+      unlistenState?.();
+      unlistenCompleted?.();
+    };
+  }, [handleExternalDropResult]);
+
+  // Browser-preview fallback when running outside Tauri desktop runtime.
+  useEffect(() => {
+    if (isTauriRuntime() || !activeIssueId || !dragOutsideToPasteLink) {
+      if (!activeIssueId) {
+        isDraggingOutsideRef.current = false;
+        setIsDraggingOutside(false);
+        setIsOverValidExternalTarget(false);
+      }
       return;
     }
 
@@ -77,6 +185,7 @@ export function KanbanBoard() {
       if (outside !== isDraggingOutsideRef.current) {
         isDraggingOutsideRef.current = outside;
         setIsDraggingOutside(outside);
+        setIsOverValidExternalTarget(outside);
       }
     };
 
@@ -127,74 +236,61 @@ export function KanbanBoard() {
   );
 
   const handleDragStart = (event: DragStartEvent) => {
+    const issueId = String(event.active.id);
+    handledExternalDropRef.current = null;
     isDraggingOutsideRef.current = false;
     setIsDraggingOutside(false);
-    setActiveIssueId(String(event.active.id));
-  };
+    setIsOverValidExternalTarget(false);
+    activeIssueIdRef.current = issueId;
+    setActiveIssueId(issueId);
 
-  const handleExternalDropPaste = async (issue: Issue) => {
-    const url = issue.htmlUrl?.trim();
-    if (!url) return;
-
-    try {
-      const result = await dropIssueLinkAtCursor(url);
-      if (result.pasted) {
-        pushToast({
-          kind: 'success',
-          title: `Pasted #${issue.number} link`,
-          message: issue.repoFullName,
-          durationMs: 2200,
+    if (dragOutsideToPasteLink && isTauriRuntime()) {
+      const dragged = snapshot.issues.find((i) => i.id === issueId);
+      if (dragged?.htmlUrl?.trim()) {
+        void startExternalDragWatch({
+          issueId: dragged.id,
+          issueNumber: dragged.number,
+          repoFullName: dragged.repoFullName,
+          url: dragged.htmlUrl.trim(),
         });
-        return;
-      }
-
-      if (result.reason === 'desktop_or_self') {
-        return;
-      }
-
-      // Graceful clipboard fallback when the target window is elevated (Admin/UIPI) or in browser preview.
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(url);
-        pushToast({
-          kind: 'info',
-          title: `Copied #${issue.number} link`,
-          message:
-            result.reason === 'unfocused'
-              ? 'Target window could not be focused (may be running as Administrator).'
-              : url,
-          durationMs: 3200,
-        });
-      }
-    } catch {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        try {
-          await navigator.clipboard.writeText(url);
-          pushToast({
-            kind: 'info',
-            title: `Copied #${issue.number} link to clipboard`,
-            durationMs: 2500,
-          });
-        } catch {
-          // Clipboard unavailable
-        }
       }
     }
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
-    const droppedOutside = dragOutsideToPasteLink && isDraggingOutsideRef.current;
     const issueId = String(event.active.id);
+    const alreadyHandledExternally = handledExternalDropRef.current === issueId;
+    const droppedOutside = dragOutsideToPasteLink && isDraggingOutsideRef.current;
     const draggedIssue = snapshot.issues.find((i) => i.id === issueId) ?? null;
 
+    activeIssueIdRef.current = null;
     isDraggingOutsideRef.current = false;
     setIsDraggingOutside(false);
+    setIsOverValidExternalTarget(false);
     setActiveIssueId(null);
 
+    if (alreadyHandledExternally) {
+      return;
+    }
+
     if (droppedOutside) {
-      if (draggedIssue) {
-        void handleExternalDropPaste(draggedIssue);
+      // In Tauri runtime, the Rust OS watcher handles the release paste and emits `drag-paste:completed`.
+      // In browser preview mode, fall back to copying the URL to clipboard.
+      if (!isTauriRuntime() && draggedIssue?.htmlUrl?.trim()) {
+        void handleExternalDropResult({
+          issueId: draggedIssue.id,
+          issueNumber: draggedIssue.number,
+          repoFullName: draggedIssue.repoFullName,
+          url: draggedIssue.htmlUrl.trim(),
+          pasted: false,
+          reason: 'browser_preview',
+        });
       }
       return;
+    }
+
+    if (isTauriRuntime()) {
+      void stopExternalDragWatch();
     }
 
     if (!event.over) return;
@@ -218,9 +314,17 @@ export function KanbanBoard() {
   };
 
   const handleDragCancel = () => {
+    const wasExternalHandled =
+      activeIssueIdRef.current !== null &&
+      handledExternalDropRef.current === activeIssueIdRef.current;
+    activeIssueIdRef.current = null;
     isDraggingOutsideRef.current = false;
     setIsDraggingOutside(false);
+    setIsOverValidExternalTarget(false);
     setActiveIssueId(null);
+    if (isTauriRuntime() && !wasExternalHandled) {
+      void stopExternalDragWatch();
+    }
   };
 
   return (
@@ -259,9 +363,22 @@ export function KanbanBoard() {
           >
             <Link2 className="h-4 w-4 shrink-0 text-[var(--accent-hover)]" />
             <span>
-              Release over target window to paste{' '}
-              <span className="font-mono text-[var(--accent-hover)]">#{activeIssue.number}</span>{' '}
-              link
+              {isOverValidExternalTarget ? (
+                <>
+                  Release over target window to paste{' '}
+                  <span className="font-mono text-[var(--accent-hover)]">
+                    #{activeIssue.number}
+                  </span>{' '}
+                  link
+                </>
+              ) : (
+                <>
+                  Move over Orca, a terminal, or an editor to paste{' '}
+                  <span className="font-mono text-[var(--accent-hover)]">
+                    #{activeIssue.number}
+                  </span>
+                </>
+              )}
             </span>
           </div>
         )}
@@ -270,18 +387,10 @@ export function KanbanBoard() {
       <CloseIssueModal />
 
       <DragOverlay dropAnimation={null}>
-        {activeIssue ? (
-          isDraggingOutside ? (
-            <div className="pointer-events-none inline-flex items-center gap-2 rounded-full border border-[var(--accent-border)] bg-[var(--bg-surface-elevated)] px-3.5 py-1.5 text-[13px] font-medium text-[var(--text-primary)] shadow-2xl">
-              <Link2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-hover)]" />
-              <span className="font-mono text-[var(--accent-hover)]">#{activeIssue.number}</span>
-              <span>Drop to paste link</span>
-            </div>
-          ) : (
-            <div className="pointer-events-none w-[332px]">
-              <IssueRow issue={activeIssue} mode={cardDisplayMode} isOverlay />
-            </div>
-          )
+        {activeIssue && !isDraggingOutside ? (
+          <div className="pointer-events-none w-[332px]">
+            <IssueRow issue={activeIssue} mode={cardDisplayMode} isOverlay />
+          </div>
         ) : null}
       </DragOverlay>
     </DndContext>

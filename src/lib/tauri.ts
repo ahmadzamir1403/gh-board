@@ -12,6 +12,8 @@ import type {
   CreateIssueInput,
   DeviceCodePrompt,
   DropPasteResult,
+  ExternalDragCompletedEvent,
+  ExternalDragStateEvent,
   Issue,
   IssueComment,
   IssueDetail,
@@ -605,6 +607,23 @@ export async function dropIssueLinkAtCursor(url: string): Promise<DropPasteResul
   return { pasted: false, reason: 'browser_preview' };
 }
 
+export async function startExternalDragWatch(params: {
+  issueId: string;
+  issueNumber: number;
+  repoFullName: string;
+  url: string;
+}): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('start_external_drag_watch', params);
+  }
+}
+
+export async function stopExternalDragWatch(): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('stop_external_drag_watch');
+  }
+}
+
 export async function proxyGithubImage(url: string): Promise<string> {
   if (isTauriRuntime()) {
     return invoke<string>('proxy_github_image', { url });
@@ -699,4 +718,26 @@ export async function onOutboxCompleted(
   return () => {
     mockOutboxCompletedListeners.delete(handler);
   };
+}
+
+export async function onExternalDragState(
+  handler: (event: ExternalDragStateEvent) => void,
+): Promise<() => void> {
+  if (isTauriRuntime()) {
+    return listen<ExternalDragStateEvent>('drag-paste:state', (event) =>
+      handler(event.payload),
+    );
+  }
+  return () => {};
+}
+
+export async function onExternalDragCompleted(
+  handler: (event: ExternalDragCompletedEvent) => void,
+): Promise<() => void> {
+  if (isTauriRuntime()) {
+    return listen<ExternalDragCompletedEvent>('drag-paste:completed', (event) =>
+      handler(event.payload),
+    );
+  }
+  return () => {};
 }
