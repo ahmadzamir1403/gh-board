@@ -8,8 +8,8 @@ No coding tools or zip files needed:
 
 1. Open the [latest release page](https://github.com/ahmadzamir1403/gh-board/releases/latest).
 2. Under **Assets**, download the installer for your OS:
-   - **Windows:** **`gh-board_0.3.2_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`gh-board-windows-x64.exe`** for a single-file portable app.
-   - **macOS (Apple Silicon & Intel):** **`gh-board_0.3.2_universal.dmg`** (drag `gh-board.app` into **Applications**).
+   - **Windows:** **`gh-board_0.3.3_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`gh-board-windows-x64.exe`** for a single-file portable app.
+   - **macOS (Apple Silicon & Intel):** **`gh-board_0.3.3_universal.dmg`** (drag `gh-board.app` into **Applications**).
 3. Double-click to install and launch.
    - *Windows SmartScreen ("Windows protected your PC"):* click **More info**, then **Run anyway**.
    - *macOS Gatekeeper ("unidentified developer"):* right-click `gh-board.app` → **Open** (or run `xattr -cr /Applications/gh-board.app`).

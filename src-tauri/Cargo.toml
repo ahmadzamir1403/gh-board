@@ -1,6 +1,6 @@
 [package]
 name = "gh-board"
-version = "0.3.2"
+version = "0.3.3"
 description = "Fast, local-first GitHub Issue Kanban board desktop app"
 authors = ["gh-board contributors"]
 edition = "2021"
