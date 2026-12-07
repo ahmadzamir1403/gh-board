@@ -80,5 +80,5 @@ pub fn run() {
             commands::board::get_recently_closed_issues,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running gh-board Tauri application");
+        .expect("error while running Kanbit Tauri application");
 }

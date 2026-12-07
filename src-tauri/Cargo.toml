@@ -1,12 +1,12 @@
 [package]
-name = "gh-board"
+name = "kanbit"
 version = "0.3.3"
 description = "Fast, local-first GitHub Issue Kanban board desktop app"
-authors = ["gh-board contributors"]
+authors = ["Kanbit contributors"]
 edition = "2021"
 
 [lib]
-name = "gh_board_lib"
+name = "kanbit_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]

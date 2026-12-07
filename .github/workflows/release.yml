@@ -43,7 +43,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
-          Copy-Item "src-tauri/target/release/gh-board.exe" "release-assets/gh-board-windows-x64.exe" -Force
+          Copy-Item "src-tauri/target/release/kanbit.exe" "release-assets/Kanbit-windows-x64.exe" -Force
           Copy-Item "src-tauri/target/release/bundle/nsis/*-setup.exe" "release-assets/" -Force -ErrorAction SilentlyContinue
           Copy-Item "src-tauri/target/release/bundle/msi/*.msi" "release-assets/" -Force -ErrorAction SilentlyContinue
 
@@ -88,7 +88,7 @@ jobs:
         run: |
           mkdir -p release-assets
           cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg release-assets/
-          tar -czf release-assets/gh-board-macos-universal.app.tar.gz -C src-tauri/target/universal-apple-darwin/release/bundle/macos gh-board.app
+          tar -czf release-assets/Kanbit-macos-universal.app.tar.gz -C src-tauri/target/universal-apple-darwin/release/bundle/macos Kanbit.app
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4

@@ -304,7 +304,7 @@ function Scene({ s, layout }: { s: DemoState; layout: Layout }) {
 
   const lead = (
     <div className="ghb-bar-lead">
-      <Text className="ghb-bar-title">gh-board</Text>
+      <Text className="ghb-bar-title">Kanbit</Text>
       {!compact && (
         <span className="ghb-bar-search">
           <Search size={12} strokeWidth={1.8} className="ghb-bar-search__icon" aria-hidden />

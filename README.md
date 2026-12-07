@@ -1,4 +1,4 @@
-# gh-board
+# Kanbit
 
 A fast, local-first, dark-mode desktop Kanban workspace for managing GitHub Issues across multiple repositories, built with **Tauri v2 (Rust)**, **React 19**, **TypeScript**, and **Tailwind CSS v4**.
 
@@ -8,11 +8,11 @@ No coding tools or zip files needed:
 
 1. Open the [latest release page](https://github.com/ahmadzamir1403/gh-board/releases/latest).
 2. Under **Assets**, download the installer for your OS:
-   - **Windows:** **`gh-board_0.3.3_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`gh-board-windows-x64.exe`** for a single-file portable app.
-   - **macOS (Apple Silicon & Intel):** **`gh-board_0.3.3_universal.dmg`** (drag `gh-board.app` into **Applications**).
+   - **Windows:** **`Kanbit_0.3.3_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`Kanbit-windows-x64.exe`** for a single-file portable app.
+   - **macOS (Apple Silicon & Intel):** **`Kanbit_0.3.3_universal.dmg`** (drag `Kanbit.app` into **Applications**).
 3. Double-click to install and launch.
    - *Windows SmartScreen ("Windows protected your PC"):* click **More info**, then **Run anyway**.
-   - *macOS Gatekeeper ("unidentified developer"):* right-click `gh-board.app` → **Open** (or run `xattr -cr /Applications/gh-board.app`).
+   - *macOS Gatekeeper ("unidentified developer"):* right-click `Kanbit.app` → **Open** (or run `xattr -cr /Applications/Kanbit.app`).
 4. Click the **gear icon** (top-right) to sign in to your GitHub account.
 
 ## Features
@@ -65,7 +65,7 @@ npm run tauri build
 
 ## Authentication
 
-Tokens are stored exclusively in the OS keyring (`Windows Credential Manager` on Windows) and are never exposed to the React frontend. Supported sign-in flows inside **Settings**:
+Tokens are stored exclusively in the OS keyring (`Windows Credential Manager` on Windows, `Keychain` on macOS) and are never exposed to the React frontend. Supported sign-in flows inside **Settings**:
 
 1. **GitHub CLI import:** Reads your active token from `gh auth token`.
 2. **Personal Access Token:** Paste a fine-grained or classic PAT with `repo`, `read:org`, and `project` scopes.
@@ -74,7 +74,7 @@ Tokens are stored exclusively in the OS keyring (`Windows Credential Manager` on
 ## Project Layout
 
 ```text
-gh-board/
+kanbit/
 ├── src/
 │   ├── lib/
 │   │   ├── types.ts            # Shared TypeScript contracts matching Rust serde camelCase

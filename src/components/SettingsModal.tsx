@@ -741,7 +741,7 @@ export function SettingsModal() {
                   Drag issue outside window to paste link
                 </span>
                 <p className="mt-0.5 text-[13px] leading-snug text-[var(--text-muted)]">
-                  Drag any issue card out of gh-board and drop it onto Orca, a terminal, or an editor to paste its GitHub URL directly without touching your clipboard.
+                  Drag any issue card out of Kanbit and drop it onto Orca, a terminal, or an editor to paste its GitHub URL directly without touching your clipboard.
                 </p>
               </div>
               <input

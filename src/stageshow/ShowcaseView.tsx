@@ -57,7 +57,7 @@ export function ShowcaseView({ onOpenWorkspace }: ShowcaseViewProps) {
     <div ref={scrollRef} className="sc-page">
       <header className="sc-nav" data-scrolled={scrolled || undefined}>
         <div className="sc-nav__inner">
-          <span className="sc-wordmark">gh-board</span>
+          <span className="sc-wordmark">Kanbit</span>
           <button
             type="button"
             className="sc-nav__action"
@@ -161,7 +161,7 @@ export function ShowcaseView({ onOpenWorkspace }: ShowcaseViewProps) {
 
       <footer className="sc-footer">
         <div className="sc-footer__inner">
-          <span className="sc-footer__brand">gh-board</span>
+          <span className="sc-footer__brand">Kanbit</span>
           <span className="sc-footer__meta">Tauri v2, Rust, SQLite, React</span>
         </div>
       </footer>

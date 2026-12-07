@@ -953,7 +953,7 @@ impl GitHubClient {
             .header(AUTHORIZATION, Self::auth_header(token)?)
             .header(ACCEPT, "application/vnd.github+json")
             .json(&json!({
-                "message": "chore: attach issue image via gh-board",
+                "message": "chore: attach issue image via Kanbit",
                 "content": clean_b64,
                 "branch": ASSETS_BRANCH
             }))

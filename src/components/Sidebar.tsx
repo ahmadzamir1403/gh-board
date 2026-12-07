@@ -89,7 +89,7 @@ export function Sidebar({ isOverlay = false, onCloseOverlay }: SidebarProps = {}
             <GitBranch className="h-3.5 w-3.5" />
           </span>
           <span className="truncate text-[15px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-            gh-board
+            Kanbit
           </span>
         </div>
 
