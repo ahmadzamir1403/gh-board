@@ -207,23 +207,16 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Native subtle dark scrollbars */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+/* Hide scrollbars visually while keeping smooth wheel/trackpad scrolling */
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: rgba(240, 246, 252, 0.14);
-  border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(240, 246, 252, 0.24);
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 /* GitHub-flavored Markdown prose inside IssueInspector */

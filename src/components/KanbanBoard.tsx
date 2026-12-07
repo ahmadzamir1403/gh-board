@@ -359,26 +359,14 @@ export function KanbanBoard() {
           <div
             role="status"
             aria-live="polite"
-            className="pointer-events-none fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--accent-border)] bg-[var(--bg-surface-elevated)] px-4 py-2 text-[13px] font-medium text-[var(--text-primary)] shadow-2xl"
+            className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--accent-border)] bg-[var(--bg-surface-elevated)]/92 px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] shadow-xl backdrop-blur-md"
           >
-            <Link2 className="h-4 w-4 shrink-0 text-[var(--accent-hover)]" />
-            <span>
-              {isOverValidExternalTarget ? (
-                <>
-                  Release over target window to paste{' '}
-                  <span className="font-mono text-[var(--accent-hover)]">
-                    #{activeIssue.number}
-                  </span>{' '}
-                  link
-                </>
-              ) : (
-                <>
-                  Move over Orca, a terminal, or an editor to paste{' '}
-                  <span className="font-mono text-[var(--accent-hover)]">
-                    #{activeIssue.number}
-                  </span>
-                </>
-              )}
+            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-subtle)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent-hover)]">
+              <Link2 className="h-3 w-3 shrink-0" />
+              #{activeIssue.number}
+            </span>
+            <span className="text-[var(--text-secondary)]">
+              {isOverValidExternalTarget ? 'Release to paste link' : 'Move over target window'}
             </span>
           </div>
         )}
