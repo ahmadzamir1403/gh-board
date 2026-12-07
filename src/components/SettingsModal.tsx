@@ -465,7 +465,7 @@ export function SettingsModal() {
             {/* Personal Access Token Form */}
             <form onSubmit={(e) => void handleSavePat(e)} className="space-y-1.5">
               <label htmlFor="settings-pat-input" className="block text-[var(--text-secondary)]">
-                Personal Access Token (stored in Windows Credential Manager)
+                Personal Access Token (stored in OS Credential Manager / Keychain)
               </label>
               <div className="flex items-center gap-2">
                 <input
