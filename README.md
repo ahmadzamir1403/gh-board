@@ -2,14 +2,17 @@
 
 A fast, local-first, dark-mode desktop Kanban workspace for managing GitHub Issues across multiple repositories, built with **Tauri v2 (Rust)**, **React 19**, **TypeScript**, and **Tailwind CSS v4**.
 
-## Quick Install (Windows)
+## Quick Install (Windows & macOS)
 
 No coding tools or zip files needed:
 
 1. Open the [latest release page](https://github.com/ahmadzamir1403/gh-board/releases/latest).
-2. Under **Assets**, download **`gh-board_0.3.1_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`gh-board-windows-x64.exe`** for a single-file portable app with zero extra DLLs.
-3. Double-click the downloaded file to install and launch.
-   - *If Windows shows a blue warning popup ("Windows protected your PC"), click **More info**, then **Run anyway**.*
+2. Under **Assets**, download the installer for your OS:
+   - **Windows:** **`gh-board_0.3.2_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`gh-board-windows-x64.exe`** for a single-file portable app.
+   - **macOS (Apple Silicon & Intel):** **`gh-board_0.3.2_universal.dmg`** (drag `gh-board.app` into **Applications**).
+3. Double-click to install and launch.
+   - *Windows SmartScreen ("Windows protected your PC"):* click **More info**, then **Run anyway**.
+   - *macOS Gatekeeper ("unidentified developer"):* right-click `gh-board.app` → **Open** (or run `xattr -cr /Applications/gh-board.app`).
 4. Click the **gear icon** (top-right) to sign in to your GitHub account.
 
 ## Features
