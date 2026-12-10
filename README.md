@@ -6,13 +6,13 @@ A fast, local-first, dark-mode desktop Kanban workspace for managing GitHub Issu
 
 No coding tools or zip files needed:
 
-1. Open the [latest release page](https://github.com/ahmadzamir1403/gh-board/releases/latest).
+1. Open the [latest release page](https://github.com/ahmadzamir1403/kanbit/releases/latest).
 2. Under **Assets**, download the installer for your OS:
-   - **Windows:** **`Kanbit_0.3.3_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`Kanbit-windows-x64.exe`** for a single-file portable app.
-   - **macOS (Apple Silicon & Intel):** **`Kanbit_0.3.3_universal.dmg`** (drag `Kanbit.app` into **Applications**).
+   - **Windows:** **`Kanbit_0.4.0_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`Kanbit-windows-x64.exe`** for a single-file portable app.
+   - **macOS (Apple Silicon & Intel):** **`Kanbit_0.4.0_universal.dmg`** (drag `Kanbit.app` into **Applications**).
 3. Double-click to install and launch.
    - *Windows SmartScreen ("Windows protected your PC"):* click **More info**, then **Run anyway**.
-   - *macOS Gatekeeper ("unidentified developer"):* right-click `Kanbit.app` → **Open** (or run `xattr -cr /Applications/Kanbit.app`).
+   - *macOS Gatekeeper (first launch):* open Terminal once and run `xattr -cr /Applications/Kanbit.app`, or go to **System Settings → Privacy & Security → Open Anyway**.
 4. Click the **gear icon** (top-right) to sign in to your GitHub account.
 
 ## Features

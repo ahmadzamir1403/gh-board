@@ -97,6 +97,10 @@ export interface Issue {
   createdAt: string;
   updatedAt: string;
   isPinned: boolean;
+  isHidden?: boolean;
+  commentsCount?: number;
+  newCommentsCount?: number;
+  hasNewComments?: boolean;
 }
 
 export interface IssueComment {
@@ -166,6 +170,7 @@ export interface BoardSnapshot {
   repositories: Repository[];
   projects: ProjectV2Summary[];
   pinnedIssueIds: string[];
+  hiddenIssueCount?: number;
   syncConfig: SyncConfig;
   syncStatus: SyncStatusEvent;
   currentUser: string | null;

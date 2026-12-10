@@ -204,6 +204,14 @@ pub struct Issue {
     pub created_at: String,
     pub updated_at: String,
     pub is_pinned: bool,
+    #[serde(default)]
+    pub is_hidden: bool,
+    #[serde(default)]
+    pub comments_count: u32,
+    #[serde(default)]
+    pub new_comments_count: u32,
+    #[serde(default)]
+    pub has_new_comments: bool,
 }
 
 /// Comment attached to an issue.
@@ -326,6 +334,8 @@ pub struct BoardSnapshot {
     pub columns: Vec<BoardColumn>,
     pub issues: Vec<Issue>,
     pub pinned_issue_ids: Vec<String>,
+    #[serde(default)]
+    pub hidden_issue_count: u32,
     pub sync_config: SyncConfig,
     pub sync_status: SyncStatusEvent,
     pub current_user: Option<String>,

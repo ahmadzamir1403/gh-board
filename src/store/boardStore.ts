@@ -203,6 +203,7 @@ interface UiFoldersState {
   collapsedOrgs: Record<string, boolean>;
   collapsedRepos: Record<string, boolean>;
   expandedSubIssues: Record<string, boolean>;
+  repoGroupOrder: Record<string, string[]>;
 }
 
 function sanitizeBoolMap(input: unknown): Record<string, boolean> {
@@ -216,23 +217,38 @@ function sanitizeBoolMap(input: unknown): Record<string, boolean> {
   return result;
 }
 
+function sanitizeStringArrayMap(input: unknown): Record<string, string[]> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  const result: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+    if (Array.isArray(v)) {
+      const cleaned = v.filter((item): item is string => typeof item === 'string');
+      if (cleaned.length > 0) {
+        result[k] = cleaned;
+      }
+    }
+  }
+  return result;
+}
+
 function loadUiFoldersState(): UiFoldersState {
   if (typeof window === 'undefined') {
-    return { collapsedOrgs: {}, collapsedRepos: {}, expandedSubIssues: {} };
+    return { collapsedOrgs: {}, collapsedRepos: {}, expandedSubIssues: {}, repoGroupOrder: {} };
   }
   try {
     const raw = window.localStorage.getItem(UI_FOLDERS_STORAGE_KEY);
     if (!raw) {
-      return { collapsedOrgs: {}, collapsedRepos: {}, expandedSubIssues: {} };
+      return { collapsedOrgs: {}, collapsedRepos: {}, expandedSubIssues: {}, repoGroupOrder: {} };
     }
     const parsed = JSON.parse(raw) as Partial<UiFoldersState>;
     return {
       collapsedOrgs: sanitizeBoolMap(parsed.collapsedOrgs),
       collapsedRepos: sanitizeBoolMap(parsed.collapsedRepos),
       expandedSubIssues: sanitizeBoolMap(parsed.expandedSubIssues),
+      repoGroupOrder: sanitizeStringArrayMap(parsed.repoGroupOrder),
     };
   } catch {
-    return { collapsedOrgs: {}, collapsedRepos: {}, expandedSubIssues: {} };
+    return { collapsedOrgs: {}, collapsedRepos: {}, expandedSubIssues: {}, repoGroupOrder: {} };
   }
 }
 
@@ -275,16 +291,20 @@ export interface BoardStoreState {
   isSettingsModalOpen: boolean;
   isCommandPaletteOpen: boolean;
   isClosedDrawerOpen: boolean;
+  isHiddenDrawerOpen: boolean;
   isSidebarOpen: boolean;
   sidebarWidth: number;
   inspectorWidth: number;
   closedIssues: Issue[];
   isLoadingClosed: boolean;
+  hiddenIssues: Issue[];
+  isLoadingHidden: boolean;
   filterPresets: FilterPreset[];
   pendingCloseIssueId: string | null;
   collapsedOrgs: Record<string, boolean>;
   collapsedRepos: Record<string, boolean>;
   expandedSubIssues: Record<string, boolean>;
+  repoGroupOrder: Record<string, string[]>;
   toasts: ToastItem[];
   isLoadingDetail: boolean;
   isRefreshingCatalog: boolean;
@@ -313,6 +333,11 @@ export interface BoardStoreState {
   openClosedDrawer: () => Promise<void>;
   closeClosedDrawer: () => void;
   refreshClosedIssues: () => Promise<void>;
+  openHiddenDrawer: () => Promise<void>;
+  closeHiddenDrawer: () => void;
+  refreshHiddenIssues: () => Promise<void>;
+  hideIssue: (issueId: string) => Promise<void>;
+  unhideIssue: (issueId: string) => Promise<void>;
   reopenIssue: (issueId: string) => Promise<void>;
   toggleSidebar: () => void;
   setSidebarOpen: (open: boolean) => void;
@@ -323,6 +348,7 @@ export interface BoardStoreState {
   toggleOrgCollapsed: (owner: string) => void;
   toggleRepoCardCollapsed: (key: string) => void;
   toggleSubIssuesExpanded: (issueId: string) => void;
+  reorderRepoGroup: (columnId: string, orderedRepos: string[]) => void;
   setCardDisplayMode: (mode: CardDisplayMode) => void;
   setActiveView: (view: ActiveView) => void;
   selectIssue: (issueId: string | null) => Promise<void>;
@@ -366,16 +392,20 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   isSettingsModalOpen: false,
   isCommandPaletteOpen: false,
   isClosedDrawerOpen: false,
+  isHiddenDrawerOpen: false,
   isSidebarOpen: initialLayout.isSidebarOpen,
   sidebarWidth: initialLayout.sidebarWidth,
   inspectorWidth: initialLayout.inspectorWidth,
   closedIssues: [],
   isLoadingClosed: false,
+  hiddenIssues: [],
+  isLoadingHidden: false,
   filterPresets: initialFilterPresets,
   pendingCloseIssueId: null,
   collapsedOrgs: initialFolders.collapsedOrgs,
   collapsedRepos: initialFolders.collapsedRepos,
   expandedSubIssues: initialFolders.expandedSubIssues,
+  repoGroupOrder: initialFolders.repoGroupOrder,
   toasts: [],
   isLoadingDetail: false,
   isRefreshingCatalog: false,
@@ -748,12 +778,106 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   },
 
   openClosedDrawer: async () => {
-    set({ isClosedDrawerOpen: true });
+    set({ isClosedDrawerOpen: true, isHiddenDrawerOpen: false });
     await get().refreshClosedIssues();
   },
 
   closeClosedDrawer: () => {
     set({ isClosedDrawerOpen: false });
+  },
+
+  openHiddenDrawer: async () => {
+    set({ isHiddenDrawerOpen: true, isClosedDrawerOpen: false });
+    await get().refreshHiddenIssues();
+  },
+
+  closeHiddenDrawer: () => {
+    set({ isHiddenDrawerOpen: false });
+  },
+
+  refreshHiddenIssues: async () => {
+    set({ isLoadingHidden: true });
+    try {
+      const hiddenIssues = await api.getHiddenIssues();
+      set({ hiddenIssues, isLoadingHidden: false });
+    } catch (err) {
+      set({ isLoadingHidden: false });
+      const message = extractErrorMessage(err, 'Unable to load hidden issues');
+      get().pushToast({
+        kind: 'error',
+        title: 'Hidden issues load failed',
+        message,
+      });
+    }
+  },
+
+  hideIssue: async (issueId) => {
+    const prevSnapshot = get().snapshot;
+    const target =
+      prevSnapshot.issues.find((i) => i.id === issueId) ??
+      (get().selectedIssueDetail?.issue.id === issueId
+        ? get().selectedIssueDetail?.issue ?? null
+        : null);
+    if (!target) return;
+
+    set((state) => ({
+      snapshot: {
+        ...state.snapshot,
+        issues: state.snapshot.issues.filter((i) => i.id !== issueId),
+        pinnedIssueIds: state.snapshot.pinnedIssueIds.filter((id) => id !== issueId),
+        hiddenIssueCount: (state.snapshot.hiddenIssueCount ?? 0) + 1,
+      },
+      selectedIssueId: state.selectedIssueId === issueId ? null : state.selectedIssueId,
+      selectedIssueDetail:
+        state.selectedIssueDetail?.issue.id === issueId ? null : state.selectedIssueDetail,
+      hiddenIssues: [{ ...target, isHidden: true }, ...state.hiddenIssues.filter((i) => i.id !== issueId)],
+    }));
+
+    try {
+      await api.hideIssue(issueId);
+      get().pushToast({
+        kind: 'info',
+        title: `Hidden #${target.number}`,
+        message: 'Hidden locally only — still open on GitHub.',
+        durationMs: 3000,
+      });
+    } catch (err) {
+      set({ snapshot: prevSnapshot });
+      const message = extractErrorMessage(err, 'Unable to hide issue');
+      get().pushToast({ kind: 'error', title: 'Hide failed', message });
+      await get().refreshSnapshot();
+    }
+  },
+
+  unhideIssue: async (issueId) => {
+    const prevHidden = get().hiddenIssues;
+    const target = prevHidden.find((i) => i.id === issueId);
+
+    set((state) => ({
+      hiddenIssues: state.hiddenIssues.filter((i) => i.id !== issueId),
+      snapshot: {
+        ...state.snapshot,
+        hiddenIssueCount: Math.max(0, (state.snapshot.hiddenIssueCount ?? 1) - 1),
+      },
+    }));
+
+    try {
+      await api.unhideIssue(issueId);
+      await get().refreshSnapshot();
+      if (target) {
+        get().pushToast({
+          kind: 'success',
+          title: `Restored #${target.number}`,
+          message: target.repoFullName,
+          durationMs: 2400,
+        });
+      }
+    } catch (err) {
+      set({ hiddenIssues: prevHidden });
+      const message = extractErrorMessage(err, 'Unable to unhide issue');
+      get().pushToast({ kind: 'error', title: 'Unhide failed', message });
+      await get().refreshSnapshot();
+    }
   },
 
   refreshClosedIssues: async () => {
@@ -900,6 +1024,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         collapsedOrgs,
         collapsedRepos: state.collapsedRepos,
         expandedSubIssues: state.expandedSubIssues,
+        repoGroupOrder: state.repoGroupOrder,
       });
       return { collapsedOrgs };
     });
@@ -915,6 +1040,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         collapsedOrgs: state.collapsedOrgs,
         collapsedRepos,
         expandedSubIssues: state.expandedSubIssues,
+        repoGroupOrder: state.repoGroupOrder,
       });
       return { collapsedRepos };
     });
@@ -930,8 +1056,25 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         collapsedOrgs: state.collapsedOrgs,
         collapsedRepos: state.collapsedRepos,
         expandedSubIssues,
+        repoGroupOrder: state.repoGroupOrder,
       });
       return { expandedSubIssues };
+    });
+  },
+
+  reorderRepoGroup: (columnId, orderedRepos) => {
+    set((state) => {
+      const repoGroupOrder = {
+        ...state.repoGroupOrder,
+        [columnId]: orderedRepos,
+      };
+      saveUiFoldersState({
+        collapsedOrgs: state.collapsedOrgs,
+        collapsedRepos: state.collapsedRepos,
+        expandedSubIssues: state.expandedSubIssues,
+        repoGroupOrder,
+      });
+      return { repoGroupOrder };
     });
   },
 
@@ -958,20 +1101,42 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       return;
     }
 
-    const existing = get().snapshot.issues.find((i) => i.id === issueId) ?? null;
-    set({
+    const existing =
+      get().snapshot.issues.find((i) => i.id === issueId) ??
+      get().hiddenIssues.find((i) => i.id === issueId) ??
+      null;
+    const hadNewComments = Boolean(existing?.hasNewComments);
+    const clearedExisting = existing
+      ? { ...existing, hasNewComments: false, newCommentsCount: 0 }
+      : null;
+
+    set((state) => ({
       selectedIssueId: issueId,
       isLoadingDetail: true,
-      selectedIssueDetail: existing
+      snapshot: hadNewComments
         ? {
-            issue: existing,
+            ...state.snapshot,
+            issues: state.snapshot.issues.map((i) =>
+              i.id === issueId ? { ...i, hasNewComments: false, newCommentsCount: 0 } : i,
+            ),
+          }
+        : state.snapshot,
+      selectedIssueDetail: clearedExisting
+        ? {
+            issue: clearedExisting,
             comments:
-              get().selectedIssueDetail?.issue.id === issueId
-                ? get().selectedIssueDetail?.comments ?? []
+              state.selectedIssueDetail?.issue.id === issueId
+                ? state.selectedIssueDetail?.comments ?? []
                 : [],
           }
         : null,
-    });
+    }));
+
+    if (hadNewComments) {
+      void api.markIssueCommentsRead(issueId).catch(() => {
+        // Non-fatal: getIssueDetail below will also mark comments as read.
+      });
+    }
 
     try {
       const detail = await api.getIssueDetail(issueId);

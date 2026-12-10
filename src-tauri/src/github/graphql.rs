@@ -240,6 +240,9 @@ impl GitHubClient {
                           url
                           createdAt
                           updatedAt
+                          comments {
+                            totalCount
+                          }
                           author {
                             login
                           }
@@ -443,6 +446,12 @@ impl GitHubClient {
                         .to_string(),
                     updated_at,
                     is_pinned: false,
+                    is_hidden: false,
+                    comments_count: content["comments"]["totalCount"]
+                        .as_u64()
+                        .unwrap_or(0) as u32,
+                    new_comments_count: 0,
+                    has_new_comments: false,
                 });
             }
         }

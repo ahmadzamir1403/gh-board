@@ -82,10 +82,21 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build Tauri v2 Universal macOS app & DMG
+        env:
+          # Ad-hoc sign ("-") by default so lipo'd Apple Silicon universal bundles have a valid signature
+          # and are not rejected as "damaged". If Apple Developer ID secrets are configured, Tauri
+          # automatically signs and notarizes instead.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: npm run tauri build -- --target universal-apple-darwin
 
-      - name: Stage macOS release assets
+      - name: Verify macOS bundle signature & stage assets
         run: |
+          codesign --verify --deep --strict --verbose=2 src-tauri/target/universal-apple-darwin/release/bundle/macos/Kanbit.app
           mkdir -p release-assets
           cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg release-assets/
           tar -czf release-assets/Kanbit-macos-universal.app.tar.gz -C src-tauri/target/universal-apple-darwin/release/bundle/macos Kanbit.app
@@ -117,4 +128,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: |
+            ### Quick Install
+            - **Windows:** Download `Kanbit_*_x64-setup.exe` (installer) or `Kanbit-windows-x64.exe` (portable).
+            - **macOS (Apple Silicon & Intel):** Download `Kanbit_*_universal.dmg` and drag **Kanbit.app** into **Applications**.
+              - *First launch on macOS (notarization not yet enabled):* If macOS blocks opening Kanbit, open Terminal once and run:
+                ```bash
+                xattr -cr /Applications/Kanbit.app
+                ```
+                (Or go to **System Settings → Privacy & Security → Open Anyway**.)
           files: release-assets/*

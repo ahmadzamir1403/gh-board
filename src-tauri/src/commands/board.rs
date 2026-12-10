@@ -205,3 +205,8 @@ pub async fn get_recently_closed_issues(
         queries::list_closed_issues_for_repos(conn, &target_repo_ids, clamped_limit)
     })
 }
+
+#[tauri::command]
+pub async fn get_hidden_issues(state: State<'_, AppState>) -> AppResult<Vec<Issue>> {
+    state.db.with_conn(queries::list_hidden_issues)
+}

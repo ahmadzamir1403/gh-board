@@ -201,12 +201,14 @@ pub fn get_repository_by_id(conn: &Connection, repo_id: &str) -> AppResult<Repos
 pub fn list_repositories(conn: &Connection, include_hidden: bool) -> AppResult<Vec<Repository>> {
     let sql = if include_hidden {
         "SELECT r.id, r.owner, r.name, r.full_name, r.is_hidden, r.last_synced_at,
-                (SELECT COUNT(*) FROM issues i WHERE i.repo_id = r.id AND i.state = 'OPEN')
+                (SELECT COUNT(*) FROM issues i WHERE i.repo_id = r.id AND i.state = 'OPEN'
+                    AND NOT EXISTS (SELECT 1 FROM hidden_issues h WHERE h.issue_id = i.id))
          FROM repositories r
          ORDER BY r.owner ASC, r.name ASC"
     } else {
         "SELECT r.id, r.owner, r.name, r.full_name, r.is_hidden, r.last_synced_at,
-                (SELECT COUNT(*) FROM issues i WHERE i.repo_id = r.id AND i.state = 'OPEN')
+                (SELECT COUNT(*) FROM issues i WHERE i.repo_id = r.id AND i.state = 'OPEN'
+                    AND NOT EXISTS (SELECT 1 FROM hidden_issues h WHERE h.issue_id = i.id))
          FROM repositories r
          WHERE r.is_hidden = 0
          ORDER BY r.owner ASC, r.name ASC"
@@ -428,8 +430,8 @@ fn upsert_issue_with_protection(
         "INSERT INTO issues (
             id, repo_id, number, title, body, state, column_id, project_item_id,
             parent_issue_id, author_login, assignees_json, labels_json, linked_prs_json,
-            html_url, created_at, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+            html_url, created_at, updated_at, comments_count, seen_comments_count
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17)
         ON CONFLICT(id) DO UPDATE SET
             title = issues.title,
             body = issues.body,
@@ -446,13 +448,19 @@ fn upsert_issue_with_protection(
                 ELSE excluded.linked_prs_json
             END,
             html_url = excluded.html_url,
-            updated_at = excluded.updated_at"
+            updated_at = excluded.updated_at,
+            comments_count = excluded.comments_count,
+            seen_comments_count = CASE
+                WHEN issues.seen_comments_count IS NULL THEN excluded.comments_count
+                WHEN excluded.comments_count < issues.seen_comments_count THEN excluded.comments_count
+                ELSE issues.seen_comments_count
+            END"
     } else {
         "INSERT INTO issues (
             id, repo_id, number, title, body, state, column_id, project_item_id,
             parent_issue_id, author_login, assignees_json, labels_json, linked_prs_json,
-            html_url, created_at, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+            html_url, created_at, updated_at, comments_count, seen_comments_count
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             body = excluded.body,
@@ -469,7 +477,13 @@ fn upsert_issue_with_protection(
                 ELSE excluded.linked_prs_json
             END,
             html_url = excluded.html_url,
-            updated_at = excluded.updated_at"
+            updated_at = excluded.updated_at,
+            comments_count = excluded.comments_count,
+            seen_comments_count = CASE
+                WHEN issues.seen_comments_count IS NULL THEN excluded.comments_count
+                WHEN excluded.comments_count < issues.seen_comments_count THEN excluded.comments_count
+                ELSE issues.seen_comments_count
+            END"
     };
 
     conn.execute(
@@ -491,6 +505,7 @@ fn upsert_issue_with_protection(
             issue.html_url,
             issue.created_at,
             issue.updated_at,
+            issue.comments_count,
         ],
     )?;
     Ok(())
@@ -544,7 +559,9 @@ pub fn list_closed_issues_for_repos(
                 i.column_id, i.project_item_id, i.parent_issue_id, i.author_login,
                 i.assignees_json, i.labels_json, i.linked_prs_json,
                 i.html_url, i.created_at, i.updated_at,
-                EXISTS(SELECT 1 FROM pinned_items p WHERE p.issue_id = i.id)
+                EXISTS(SELECT 1 FROM pinned_items p WHERE p.issue_id = i.id),
+                EXISTS(SELECT 1 FROM hidden_issues h WHERE h.issue_id = i.id),
+                i.comments_count, i.seen_comments_count
          FROM issues i
          INNER JOIN repositories r ON r.id = i.repo_id
          WHERE i.state = 'CLOSED'
@@ -570,6 +587,9 @@ pub fn list_closed_issues_for_repos(
             created_at: row.get(15)?,
             updated_at: row.get(16)?,
             is_pinned: row.get::<_, i64>(17)? != 0,
+            is_hidden: row.get::<_, i64>(18)? != 0,
+            comments_count: row.get::<_, u32>(19)?,
+            seen_comments_count: row.get::<_, Option<u32>>(20)?,
         })
     })?;
 
@@ -599,6 +619,13 @@ pub fn replace_local_issue(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
+    let was_hidden: Option<String> = conn
+        .query_row(
+            "SELECT hidden_at FROM hidden_issues WHERE issue_id = ?1",
+            [local_issue_id],
+            |row| row.get(0),
+        )
+        .optional()?;
 
     conn.execute("DELETE FROM issues WHERE id = ?1", [local_issue_id])?;
     upsert_issue(conn, remote_issue)?;
@@ -607,6 +634,12 @@ pub fn replace_local_issue(
         conn.execute(
             "INSERT OR REPLACE INTO pinned_items (issue_id, position, pinned_at) VALUES (?1, ?2, ?3)",
             params![remote_issue.id, pos, pinned_at],
+        )?;
+    }
+    if let Some(hidden_at) = was_hidden {
+        conn.execute(
+            "INSERT OR REPLACE INTO hidden_issues (issue_id, hidden_at) VALUES (?1, ?2)",
+            params![remote_issue.id, hidden_at],
         )?;
     }
     Ok(())
@@ -631,12 +664,17 @@ struct RawIssueRow {
     created_at: String,
     updated_at: String,
     is_pinned: bool,
+    is_hidden: bool,
+    comments_count: u32,
+    seen_comments_count: Option<u32>,
 }
 
 fn raw_row_to_issue(raw: RawIssueRow, sub_issues: Vec<SubIssueRef>) -> Issue {
     let assignees: Vec<UserRef> = serde_json::from_str(&raw.assignees_json).unwrap_or_default();
     let labels: Vec<IssueLabel> = serde_json::from_str(&raw.labels_json).unwrap_or_default();
     let linked_prs: Vec<LinkedPr> = serde_json::from_str(&raw.linked_prs_json).unwrap_or_default();
+    let seen = raw.seen_comments_count.unwrap_or(raw.comments_count);
+    let new_comments_count = raw.comments_count.saturating_sub(seen);
 
     Issue {
         id: raw.id,
@@ -658,6 +696,10 @@ fn raw_row_to_issue(raw: RawIssueRow, sub_issues: Vec<SubIssueRef>) -> Issue {
         created_at: raw.created_at,
         updated_at: raw.updated_at,
         is_pinned: raw.is_pinned,
+        is_hidden: raw.is_hidden,
+        comments_count: raw.comments_count,
+        new_comments_count,
+        has_new_comments: new_comments_count > 0,
     }
 }
 
@@ -668,7 +710,9 @@ pub fn get_issue_by_id(conn: &Connection, issue_id: &str) -> AppResult<Issue> {
                     i.column_id, i.project_item_id, i.parent_issue_id, i.author_login,
                     i.assignees_json, i.labels_json, i.linked_prs_json,
                     i.html_url, i.created_at, i.updated_at,
-                    EXISTS(SELECT 1 FROM pinned_items p WHERE p.issue_id = i.id)
+                    EXISTS(SELECT 1 FROM pinned_items p WHERE p.issue_id = i.id),
+                    EXISTS(SELECT 1 FROM hidden_issues h WHERE h.issue_id = i.id),
+                    i.comments_count, i.seen_comments_count
              FROM issues i
              INNER JOIN repositories r ON r.id = i.repo_id
              WHERE i.id = ?1",
@@ -693,6 +737,9 @@ pub fn get_issue_by_id(conn: &Connection, issue_id: &str) -> AppResult<Issue> {
                     created_at: row.get(15)?,
                     updated_at: row.get(16)?,
                     is_pinned: row.get::<_, i64>(17)? != 0,
+                    is_hidden: row.get::<_, i64>(18)? != 0,
+                    comments_count: row.get::<_, u32>(19)?,
+                    seen_comments_count: row.get::<_, Option<u32>>(20)?,
                 })
             },
         )
@@ -740,8 +787,12 @@ pub fn get_board_snapshot(
     }
 
     let pinned_issue_ids: Vec<String> = {
-        let mut stmt =
-            conn.prepare("SELECT issue_id FROM pinned_items ORDER BY position ASC, pinned_at ASC")?;
+        let mut stmt = conn.prepare(
+            "SELECT p.issue_id
+             FROM pinned_items p
+             WHERE NOT EXISTS (SELECT 1 FROM hidden_issues h WHERE h.issue_id = p.issue_id)
+             ORDER BY p.position ASC, p.pinned_at ASC",
+        )?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut ids = Vec::new();
         for id in rows {
@@ -750,6 +801,15 @@ pub fn get_board_snapshot(
         ids
     };
 
+    let hidden_issue_count: u32 = conn.query_row(
+        "SELECT COUNT(*)
+         FROM hidden_issues h
+         INNER JOIN issues i ON i.id = h.issue_id
+         WHERE i.state = 'OPEN'",
+        [],
+        |row| row.get(0),
+    )?;
+
     // Load all candidate issues joined with repositories, then build sub-issue trees & apply filters.
     let mut stmt = conn.prepare(
         "SELECT i.id, i.repo_id, r.full_name, i.number, i.title, i.body, i.state,
@@ -757,6 +817,8 @@ pub fn get_board_snapshot(
                 i.assignees_json, i.labels_json, i.linked_prs_json,
                 i.html_url, i.created_at, i.updated_at,
                 EXISTS(SELECT 1 FROM pinned_items p WHERE p.issue_id = i.id),
+                EXISTS(SELECT 1 FROM hidden_issues h WHERE h.issue_id = i.id),
+                i.comments_count, i.seen_comments_count,
                 r.is_hidden
          FROM issues i
          INNER JOIN repositories r ON r.id = i.repo_id
@@ -784,8 +846,11 @@ pub fn get_board_snapshot(
             created_at: row.get(15)?,
             updated_at: row.get(16)?,
             is_pinned: row.get::<_, i64>(17)? != 0,
+            is_hidden: row.get::<_, i64>(18)? != 0,
+            comments_count: row.get::<_, u32>(19)?,
+            seen_comments_count: row.get::<_, Option<u32>>(20)?,
         };
-        let repo_hidden = row.get::<_, i64>(18)? != 0;
+        let repo_hidden = row.get::<_, i64>(21)? != 0;
         Ok((raw, repo_hidden))
     })?;
 
@@ -843,6 +908,9 @@ pub fn get_board_snapshot(
         let sub_issues = children_map.remove(&raw.id).unwrap_or_default();
         let issue = raw_row_to_issue(raw, sub_issues);
 
+        if issue.is_hidden {
+            continue;
+        }
         if !filter.include_closed && issue.state == IssueState::Closed {
             continue;
         }
@@ -940,6 +1008,7 @@ pub fn get_board_snapshot(
         columns,
         issues,
         pinned_issue_ids,
+        hidden_issue_count,
         sync_config,
         sync_status,
         current_user,
@@ -982,7 +1051,50 @@ pub fn insert_issue_comment(
     issue_id: &str,
     comment: &IssueComment,
 ) -> AppResult<()> {
-    upsert_issue_comments(conn, issue_id, std::slice::from_ref(comment))
+    upsert_issue_comments(conn, issue_id, std::slice::from_ref(comment))?;
+    // Self-posted comments increment both total and seen counts so they never trigger an unread badge.
+    conn.execute(
+        "UPDATE issues
+         SET comments_count = comments_count + 1,
+             seen_comments_count = COALESCE(seen_comments_count, comments_count) + 1
+         WHERE id = ?1",
+        [issue_id],
+    )?;
+    Ok(())
+}
+
+/// Marks an issue's comments as seen (optionally syncing `comments_count` with a freshly fetched count).
+/// Returns `true` if unread comment state changed.
+pub fn mark_issue_comments_read(
+    conn: &Connection,
+    issue_id: &str,
+    known_count: Option<u32>,
+) -> AppResult<bool> {
+    let current: Option<(u32, Option<u32>)> = conn
+        .query_row(
+            "SELECT comments_count, seen_comments_count FROM issues WHERE id = ?1",
+            [issue_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+
+    let Some((existing_count, existing_seen)) = current else {
+        return Ok(false);
+    };
+
+    let target_count = match known_count {
+        Some(c) => existing_count.max(c),
+        None => existing_count,
+    };
+
+    let changed = existing_count != target_count || existing_seen != Some(target_count);
+    if changed {
+        conn.execute(
+            "UPDATE issues SET comments_count = ?1, seen_comments_count = ?1 WHERE id = ?2",
+            params![target_count, issue_id],
+        )?;
+    }
+    Ok(changed)
 }
 
 pub fn list_issue_comments(conn: &Connection, issue_id: &str) -> AppResult<Vec<IssueComment>> {
@@ -1078,6 +1190,69 @@ pub fn unpin_issue(conn: &Connection, issue_id: &str) -> AppResult<()> {
     Ok(())
 }
 
+pub fn hide_issue(conn: &Connection, issue_id: &str) -> AppResult<()> {
+    let _ = get_issue_by_id(conn, issue_id)?;
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT OR REPLACE INTO hidden_issues (issue_id, hidden_at) VALUES (?1, ?2)",
+        params![issue_id, now],
+    )?;
+    Ok(())
+}
+
+pub fn unhide_issue(conn: &Connection, issue_id: &str) -> AppResult<()> {
+    conn.execute("DELETE FROM hidden_issues WHERE issue_id = ?1", [issue_id])?;
+    Ok(())
+}
+
+pub fn list_hidden_issues(conn: &Connection) -> AppResult<Vec<Issue>> {
+    let mut stmt = conn.prepare(
+        "SELECT i.id, i.repo_id, r.full_name, i.number, i.title, i.body, i.state,
+                i.column_id, i.project_item_id, i.parent_issue_id, i.author_login,
+                i.assignees_json, i.labels_json, i.linked_prs_json,
+                i.html_url, i.created_at, i.updated_at,
+                EXISTS(SELECT 1 FROM pinned_items p WHERE p.issue_id = i.id),
+                1,
+                i.comments_count, i.seen_comments_count
+         FROM hidden_issues h
+         INNER JOIN issues i ON i.id = h.issue_id
+         INNER JOIN repositories r ON r.id = i.repo_id
+         WHERE i.state = 'OPEN'
+         ORDER BY h.hidden_at DESC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(RawIssueRow {
+            id: row.get(0)?,
+            repo_id: row.get(1)?,
+            repo_full_name: row.get(2)?,
+            number: row.get(3)?,
+            title: row.get(4)?,
+            body: row.get(5)?,
+            state: row.get(6)?,
+            column_id: row.get(7)?,
+            project_item_id: row.get(8)?,
+            parent_issue_id: row.get(9)?,
+            author_login: row.get(10)?,
+            assignees_json: row.get(11)?,
+            labels_json: row.get(12)?,
+            linked_prs_json: row.get(13)?,
+            html_url: row.get(14)?,
+            created_at: row.get(15)?,
+            updated_at: row.get(16)?,
+            is_pinned: row.get::<_, i64>(17)? != 0,
+            is_hidden: row.get::<_, i64>(18)? != 0,
+            comments_count: row.get::<_, u32>(19)?,
+            seen_comments_count: row.get::<_, Option<u32>>(20)?,
+        })
+    })?;
+
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(raw_row_to_issue(item?, Vec::new()));
+    }
+    Ok(out)
+}
+
 /// Inserts an optimistic local issue row before pushing to GitHub via the outbox.
 pub fn create_issue_local(
     conn: &Connection,
@@ -1167,6 +1342,10 @@ pub fn create_issue_local(
         created_at: now.clone(),
         updated_at: now,
         is_pinned: false,
+        is_hidden: false,
+        comments_count: 0,
+        new_comments_count: 0,
+        has_new_comments: false,
     };
 
     upsert_issue(conn, &issue)?;
@@ -1533,6 +1712,10 @@ mod tests {
             created_at: "2026-01-01T00:00:00Z".to_string(),
             updated_at: format!("2026-01-01T00:00:{:02}Z", (number.abs() % 59)),
             is_pinned: false,
+            is_hidden: false,
+            comments_count: 0,
+            new_comments_count: 0,
+            has_new_comments: false,
         }
     }
 
@@ -2133,5 +2316,133 @@ mod tests {
             })
             .unwrap();
         }
+    }
+
+    #[test]
+    fn new_comment_indicator_tracks_baseline_updates_reads_and_self_comments() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let repo = seed_repo(conn);
+            let mut issue = make_remote_issue(
+                "I_comments_1",
+                &repo.id,
+                &repo.full_name,
+                42,
+                "Track new comments",
+                "",
+                IssueState::Open,
+                Some("col-todo"),
+                Some("alice"),
+                &[],
+                &[],
+            );
+            issue.comments_count = 3;
+            upsert_issue(conn, &issue)?;
+
+            // Initial insert seeds baseline: 3 comments, 0 new.
+            let initial = get_issue_by_id(conn, &issue.id)?;
+            assert_eq!(initial.comments_count, 3);
+            assert_eq!(initial.new_comments_count, 0);
+            assert!(!initial.has_new_comments);
+
+            // Remote sync brings 2 new comments (total 5).
+            issue.comments_count = 5;
+            upsert_issue(conn, &issue)?;
+            let with_new = get_issue_by_id(conn, &issue.id)?;
+            assert_eq!(with_new.comments_count, 5);
+            assert_eq!(with_new.new_comments_count, 2);
+            assert!(with_new.has_new_comments);
+
+            // Opening the issue marks comments as read.
+            assert!(mark_issue_comments_read(conn, &issue.id, Some(5))?);
+            let after_read = get_issue_by_id(conn, &issue.id)?;
+            assert_eq!(after_read.new_comments_count, 0);
+            assert!(!after_read.has_new_comments);
+
+            // Posting a self comment does not trigger unread badge.
+            insert_issue_comment(
+                conn,
+                &issue.id,
+                &IssueComment {
+                    id: "local-comment-1".to_string(),
+                    author_login: "alice".to_string(),
+                    author_avatar_url: None,
+                    body: "My own reply".to_string(),
+                    created_at: "2026-01-01T00:00:00Z".to_string(),
+                    updated_at: "2026-01-01T00:00:00Z".to_string(),
+                },
+            )?;
+            let after_self = get_issue_by_id(conn, &issue.id)?;
+            assert_eq!(after_self.comments_count, 6);
+            assert!(!after_self.has_new_comments);
+
+            // If a comment is deleted on GitHub (drops to 4), seen count clamps so a later comment triggers.
+            issue.comments_count = 4;
+            upsert_issue(conn, &issue)?;
+            issue.comments_count = 5;
+            upsert_issue(conn, &issue)?;
+            let after_delete_then_new = get_issue_by_id(conn, &issue.id)?;
+            assert_eq!(after_delete_then_new.new_comments_count, 1);
+            assert!(after_delete_then_new.has_new_comments);
+
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn hide_and_unhide_issue_locally_preserves_github_state_and_pin() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let repo = seed_repo(conn);
+            let issue = make_remote_issue(
+                "I_hide_1",
+                &repo.id,
+                &repo.full_name,
+                77,
+                "Hide me locally",
+                "",
+                IssueState::Open,
+                Some("col-todo"),
+                Some("alice"),
+                &[],
+                &[],
+            );
+            upsert_issue(conn, &issue)?;
+            pin_issue(conn, &issue.id)?;
+
+            hide_issue(conn, &issue.id)?;
+
+            let snap = get_board_snapshot(
+                conn,
+                &BoardFilter::default(),
+                SyncStatusEvent::default(),
+                Some("alice".to_string()),
+            )?;
+            assert!(snap.issues.is_empty());
+            assert!(snap.pinned_issue_ids.is_empty());
+            assert_eq!(snap.hidden_issue_count, 1);
+            assert_eq!(snap.view_counts.board, 0);
+
+            let hidden = list_hidden_issues(conn)?;
+            assert_eq!(hidden.len(), 1);
+            assert_eq!(hidden[0].id, issue.id);
+            assert!(hidden[0].is_hidden);
+            assert_eq!(hidden[0].state, IssueState::Open);
+
+            unhide_issue(conn, &issue.id)?;
+            let snap_restored = get_board_snapshot(
+                conn,
+                &BoardFilter::default(),
+                SyncStatusEvent::default(),
+                Some("alice".to_string()),
+            )?;
+            assert_eq!(snap_restored.issues.len(), 1);
+            assert_eq!(snap_restored.hidden_issue_count, 0);
+            assert_eq!(snap_restored.pinned_issue_ids, vec![issue.id]);
+
+            Ok(())
+        })
+        .unwrap();
     }
 }

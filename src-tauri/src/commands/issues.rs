@@ -14,12 +14,18 @@ use crate::AppState;
 
 #[tauri::command]
 pub async fn get_issue_detail(
+    app: AppHandle,
     state: State<'_, AppState>,
     issue_id: String,
 ) -> AppResult<IssueDetail> {
     let mut detail = state
         .db
         .with_conn(|conn| queries::get_issue_detail(conn, &issue_id))?;
+
+    let mut read_state_changed = state
+        .db
+        .with_conn(|conn| queries::mark_issue_comments_read(conn, &issue_id, None))
+        .unwrap_or(false);
 
     // Lazily enrich comments, sub-issues, and linked PRs from GitHub when authenticated.
     if detail.issue.number > 0 {
@@ -32,10 +38,16 @@ pub async fn get_issue_detail(
                 .fetch_issue_comments(&token, &full_name, number)
                 .await
             {
+                let fetched_count = remote_comments.len() as u32;
                 let _ = state.db.with_conn(|conn| {
-                    queries::upsert_issue_comments(conn, &issue_id, &remote_comments)
+                    queries::upsert_issue_comments(conn, &issue_id, &remote_comments)?;
+                    if queries::mark_issue_comments_read(conn, &issue_id, Some(fetched_count))? {
+                        read_state_changed = true;
+                    }
+                    Ok(())
                 });
                 detail.comments = remote_comments;
+                detail.issue.comments_count = detail.issue.comments_count.max(fetched_count);
             }
 
             if let Some((owner, repo_name)) = full_name.split_once('/') {
@@ -65,6 +77,12 @@ pub async fn get_issue_detail(
                 }
             }
         }
+    }
+
+    detail.issue.new_comments_count = 0;
+    detail.issue.has_new_comments = false;
+    if read_state_changed {
+        let _ = app.emit("board:updated", ());
     }
 
     Ok(detail)
@@ -121,6 +139,47 @@ pub async fn unpin_issue(
         .db
         .with_conn(|conn| queries::unpin_issue(conn, &issue_id))?;
     let _ = app.emit("board:updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn hide_issue(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    issue_id: String,
+) -> AppResult<()> {
+    state
+        .db
+        .with_conn(|conn| queries::hide_issue(conn, &issue_id))?;
+    let _ = app.emit("board:updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn unhide_issue(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    issue_id: String,
+) -> AppResult<()> {
+    state
+        .db
+        .with_conn(|conn| queries::unhide_issue(conn, &issue_id))?;
+    let _ = app.emit("board:updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn mark_issue_comments_read(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    issue_id: String,
+) -> AppResult<()> {
+    let changed = state
+        .db
+        .with_conn(|conn| queries::mark_issue_comments_read(conn, &issue_id, None))?;
+    if changed {
+        let _ = app.emit("board:updated", ());
+    }
     Ok(())
 }
 

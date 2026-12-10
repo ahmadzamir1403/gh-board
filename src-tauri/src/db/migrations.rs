@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS issues (
     html_url            TEXT NOT NULL,
     created_at          TEXT NOT NULL,
     updated_at          TEXT NOT NULL,
+    comments_count      INTEGER NOT NULL DEFAULT 0,
+    seen_comments_count INTEGER,
     UNIQUE(repo_id, number)
 );
 
@@ -62,6 +64,12 @@ CREATE TABLE IF NOT EXISTS pinned_items (
     issue_id            TEXT PRIMARY KEY REFERENCES issues(id) ON DELETE CASCADE,
     position            INTEGER NOT NULL,
     pinned_at           TEXT NOT NULL
+);
+
+-- Locally hidden issues (hidden on this machine without closing on GitHub)
+CREATE TABLE IF NOT EXISTS hidden_issues (
+    issue_id            TEXT PRIMARY KEY REFERENCES issues(id) ON DELETE CASCADE,
+    hidden_at           TEXT NOT NULL
 );
 
 -- Outbox queue for optimistic UI mutations
@@ -104,7 +112,30 @@ CREATE INDEX IF NOT EXISTS idx_comments_issue ON issue_comments(issue_id, create
 /// Applies idempotent database schema migrations and seeds default label-board columns.
 pub fn run_migrations(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(SCHEMA_V1)?;
+    migrate_issue_comment_columns(conn)?;
     seed_default_label_columns(conn)?;
+    Ok(())
+}
+
+/// Ensures `comments_count` and `seen_comments_count` exist on existing `issues` tables.
+fn migrate_issue_comment_columns(conn: &Connection) -> AppResult<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(issues)")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    if !cols.iter().any(|c| c == "comments_count") {
+        conn.execute(
+            "ALTER TABLE issues ADD COLUMN comments_count INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !cols.iter().any(|c| c == "seen_comments_count") {
+        conn.execute(
+            "ALTER TABLE issues ADD COLUMN seen_comments_count INTEGER",
+            [],
+        )?;
+    }
     Ok(())
 }
 

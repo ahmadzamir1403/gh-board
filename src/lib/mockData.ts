@@ -823,6 +823,7 @@ export function createInitialMockSnapshot(): BoardSnapshot {
     pinnedIssueIds: MOCK_ISSUES.filter((i) => i.isPinned && i.state === 'OPEN').map(
       (i) => i.id,
     ),
+    hiddenIssueCount: 0,
     syncConfig: {
       ...MOCK_SYNC_CONFIG,
       trackedRepoIds: [...MOCK_SYNC_CONFIG.trackedRepoIds],

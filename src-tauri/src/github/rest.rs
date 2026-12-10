@@ -82,6 +82,8 @@ pub struct RestIssue {
     pub html_url: String,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub comments: u32,
     /// Present on Pull Requests returned by GitHub's `/issues` endpoint.
     pub pull_request: Option<serde_json::Value>,
 }
@@ -128,6 +130,10 @@ impl RestIssue {
             created_at: self.created_at,
             updated_at: self.updated_at,
             is_pinned: false,
+            is_hidden: false,
+            comments_count: self.comments,
+            new_comments_count: 0,
+            has_new_comments: false,
         }
     }
 }

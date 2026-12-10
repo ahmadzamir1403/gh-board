@@ -4,6 +4,7 @@ import {
   DragOverlay,
   KeyboardSensor,
   PointerSensor,
+  closestCenter,
   closestCorners,
   pointerWithin,
   useSensor,
@@ -12,6 +13,7 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from '@dnd-kit/core';
+import { arrayMove } from '@dnd-kit/sortable';
 import { Link2 } from 'lucide-react';
 import {
   isTauriRuntime,
@@ -25,19 +27,40 @@ import { useBoardStore } from '../store/boardStore';
 import { CloseDropZone } from './CloseDropZone';
 import { CloseIssueModal } from './CloseIssueModal';
 import { ClosedIssuesDrawer } from './ClosedIssuesDrawer';
+import { HiddenIssuesDrawer } from './HiddenIssuesDrawer';
 import { IssueRow } from './IssueRow';
 import { KanbanColumn } from './KanbanColumn';
 import { PinnedBar } from './PinnedBar';
 import { QuickFilterBar } from './QuickFilterBar';
+import { RepoGroupCard } from './RepoGroupCard';
 
 const EMPTY_ISSUES: Issue[] = [];
 
 const boardCollisionDetection: CollisionDetection = (args) => {
-  const pointerCollisions = pointerWithin(args);
+  const activeType = args.active.data.current?.type;
+  if (activeType === 'repo-group') {
+    const activeColumnId = args.active.data.current?.columnId;
+    const sameColumnGroups = args.droppableContainers.filter(
+      (container) =>
+        container.data.current?.type === 'repo-group' &&
+        container.data.current?.columnId === activeColumnId,
+    );
+    return closestCenter({
+      ...args,
+      droppableContainers: sameColumnGroups,
+    });
+  }
+
+  // For individual issue cards, ignore repo-group sortable containers so drops land on columns/dropzones.
+  const issueTargets = args.droppableContainers.filter(
+    (container) => container.data.current?.type !== 'repo-group',
+  );
+  const filteredArgs = { ...args, droppableContainers: issueTargets };
+  const pointerCollisions = pointerWithin(filteredArgs);
   if (pointerCollisions.length > 0) {
     return pointerCollisions;
   }
-  return closestCorners(args);
+  return closestCorners(filteredArgs);
 };
 
 function isPointOutsideViewport(clientX: number, clientY: number): boolean {
@@ -53,12 +76,18 @@ export function KanbanBoard() {
   const snapshot = useBoardStore((s) => s.snapshot);
   const cardDisplayMode = useBoardStore((s) => s.cardDisplayMode);
   const dragOutsideToPasteLink = useBoardStore((s) => s.dragOutsideToPasteLink);
+  const repoGroupOrder = useBoardStore((s) => s.repoGroupOrder);
+  const reorderRepoGroup = useBoardStore((s) => s.reorderRepoGroup);
   const moveIssue = useBoardStore((s) => s.moveIssue);
   const pinIssue = useBoardStore((s) => s.pinIssue);
   const requestCloseIssue = useBoardStore((s) => s.requestCloseIssue);
   const pushToast = useBoardStore((s) => s.pushToast);
 
   const [activeIssueId, setActiveIssueId] = useState<string | null>(null);
+  const [activeGroup, setActiveGroup] = useState<{
+    columnId: string;
+    repoFullName: string;
+  } | null>(null);
   const [isDraggingOutside, setIsDraggingOutside] = useState(false);
   const [isOverValidExternalTarget, setIsOverValidExternalTarget] = useState(false);
   const isDraggingOutsideRef = useRef(false);
@@ -235,8 +264,26 @@ export function KanbanBoard() {
     [activeIssueId, snapshot.issues],
   );
 
+  const activeGroupIssues = useMemo(() => {
+    if (!activeGroup) return EMPTY_ISSUES;
+    const colIssues = issuesByColumn.get(activeGroup.columnId) ?? EMPTY_ISSUES;
+    return colIssues.filter((i) => i.repoFullName === activeGroup.repoFullName);
+  }, [activeGroup, issuesByColumn]);
+
   const handleDragStart = (event: DragStartEvent) => {
+    const activeData = event.active.data.current;
+    if (activeData?.type === 'repo-group') {
+      setActiveGroup({
+        columnId: String(activeData.columnId),
+        repoFullName: String(activeData.repoFullName),
+      });
+      setActiveIssueId(null);
+      activeIssueIdRef.current = null;
+      return;
+    }
+
     const issueId = String(event.active.id);
+    setActiveGroup(null);
     handledExternalDropRef.current = null;
     isDraggingOutsideRef.current = false;
     setIsDraggingOutside(false);
@@ -258,6 +305,64 @@ export function KanbanBoard() {
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
+    const activeData = event.active.data.current;
+    if (activeData?.type === 'repo-group') {
+      setActiveGroup(null);
+      const overData = event.over?.data.current;
+      if (
+        !overData ||
+        overData.type !== 'repo-group' ||
+        overData.columnId !== activeData.columnId
+      ) {
+        return;
+      }
+
+      const columnId = String(activeData.columnId);
+      const fromRepo = String(activeData.repoFullName);
+      const toRepo = String(overData.repoFullName);
+      if (fromRepo === toRepo) return;
+
+      const colIssues = issuesByColumn.get(columnId) ?? EMPTY_ISSUES;
+      const grouped = new Map<string, Issue[]>();
+      for (const issue of colIssues) {
+        const list = grouped.get(issue.repoFullName) ?? [];
+        list.push(issue);
+        grouped.set(issue.repoFullName, list);
+      }
+
+      const existingOrder = repoGroupOrder[columnId];
+      const orderIndex = new Map<string, number>();
+      if (existingOrder) {
+        existingOrder.forEach((repo, idx) => orderIndex.set(repo, idx));
+      }
+
+      const currentRepos = Array.from(grouped.entries())
+        .sort((a, b) => {
+          const idxA = orderIndex.get(a[0]);
+          const idxB = orderIndex.get(b[0]);
+          if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+          if (idxA !== undefined) return -1;
+          if (idxB !== undefined) return 1;
+          const latestA = a[1].reduce(
+            (max, item) => (item.updatedAt > max ? item.updatedAt : max),
+            '',
+          );
+          const latestB = b[1].reduce(
+            (max, item) => (item.updatedAt > max ? item.updatedAt : max),
+            '',
+          );
+          return latestB.localeCompare(latestA);
+        })
+        .map(([repo]) => repo);
+
+      const oldIndex = currentRepos.indexOf(fromRepo);
+      const newIndex = currentRepos.indexOf(toRepo);
+      if (oldIndex !== -1 && newIndex !== -1 && oldIndex !== newIndex) {
+        reorderRepoGroup(columnId, arrayMove(currentRepos, oldIndex, newIndex));
+      }
+      return;
+    }
+
     const issueId = String(event.active.id);
     const alreadyHandledExternally = handledExternalDropRef.current === issueId;
     const droppedOutside = dragOutsideToPasteLink && isDraggingOutsideRef.current;
@@ -314,6 +419,7 @@ export function KanbanBoard() {
   };
 
   const handleDragCancel = () => {
+    setActiveGroup(null);
     const wasExternalHandled =
       activeIssueIdRef.current !== null &&
       handledExternalDropRef.current === activeIssueIdRef.current;
@@ -354,6 +460,7 @@ export function KanbanBoard() {
         </div>
 
         <ClosedIssuesDrawer />
+        <HiddenIssuesDrawer />
 
         {activeIssue && isDraggingOutside && (
           <div
@@ -375,7 +482,16 @@ export function KanbanBoard() {
       <CloseIssueModal />
 
       <DragOverlay dropAnimation={null}>
-        {activeIssue && !isDraggingOutside ? (
+        {activeGroup ? (
+          <div className="pointer-events-none w-[332px]">
+            <RepoGroupCard
+              columnId={activeGroup.columnId}
+              repoFullName={activeGroup.repoFullName}
+              issues={activeGroupIssues}
+              isOverlay
+            />
+          </div>
+        ) : activeIssue && !isDraggingOutside ? (
           <div className="pointer-events-none w-[332px]">
             <IssueRow issue={activeIssue} mode={cardDisplayMode} isOverlay />
           </div>

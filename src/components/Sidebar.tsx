@@ -50,8 +50,11 @@ export function Sidebar({ isOverlay = false, onCloseOverlay }: SidebarProps = {}
   const setActiveView = useBoardStore((s) => s.setActiveView);
   const isClosedDrawerOpen = useBoardStore((s) => s.isClosedDrawerOpen);
   const openClosedDrawer = useBoardStore((s) => s.openClosedDrawer);
+  const isHiddenDrawerOpen = useBoardStore((s) => s.isHiddenDrawerOpen);
+  const openHiddenDrawer = useBoardStore((s) => s.openHiddenDrawer);
   const collapsedOrgs = useBoardStore((s) => s.collapsedOrgs);
   const toggleOrgCollapsed = useBoardStore((s) => s.toggleOrgCollapsed);
+  const hiddenIssueCount = snapshot.hiddenIssueCount ?? 0;
 
   const hiddenRepoCount = useMemo(
     () => snapshot.repositories.filter((r) => r.isHidden).length,
@@ -207,6 +210,43 @@ export function Sidebar({ isOverlay = false, onCloseOverlay }: SidebarProps = {}
                   />
                   <span>Recently closed</span>
                 </span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                onClick={() => void openHiddenDrawer()}
+                aria-expanded={isHiddenDrawerOpen}
+                className={[
+                  'flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-[13px] ui-transition-colors',
+                  isHiddenDrawerOpen
+                    ? 'bg-[var(--bg-surface-active)] font-medium text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]',
+                ].join(' ')}
+              >
+                <span className="flex items-center gap-2.5">
+                  <EyeOff
+                    className={[
+                      'h-4 w-4 shrink-0',
+                      isHiddenDrawerOpen
+                        ? 'text-[var(--accent-hover)]'
+                        : 'text-[var(--text-muted)]',
+                    ].join(' ')}
+                  />
+                  <span>Hidden</span>
+                </span>
+                {hiddenIssueCount > 0 && (
+                  <span
+                    className={[
+                      'tabular-nums text-[13px]',
+                      isHiddenDrawerOpen
+                        ? 'text-[var(--text-secondary)]'
+                        : 'text-[var(--text-muted)]',
+                    ].join(' ')}
+                  >
+                    {hiddenIssueCount}
+                  </span>
+                )}
               </button>
             </li>
           </ul>

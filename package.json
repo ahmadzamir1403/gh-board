@@ -1,7 +1,7 @@
 {
   "name": "kanbit",
   "private": true,
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "Local-first dark-mode Kanban desktop workspace for GitHub Issues across repositories",
   "type": "module",
   "scripts": {

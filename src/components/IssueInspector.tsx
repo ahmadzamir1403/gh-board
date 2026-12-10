@@ -16,6 +16,8 @@ import {
   Circle,
   CircleDot,
   ExternalLink,
+  Eye,
+  EyeOff,
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
@@ -123,6 +125,8 @@ export function IssueInspector() {
   const moveIssue = useBoardStore((s) => s.moveIssue);
   const pinIssue = useBoardStore((s) => s.pinIssue);
   const unpinIssue = useBoardStore((s) => s.unpinIssue);
+  const hideIssue = useBoardStore((s) => s.hideIssue);
+  const unhideIssue = useBoardStore((s) => s.unhideIssue);
   const updateIssue = useBoardStore((s) => s.updateIssue);
   const requestCloseIssue = useBoardStore((s) => s.requestCloseIssue);
   const addComment = useBoardStore((s) => s.addComment);
@@ -583,6 +587,34 @@ export function IssueInspector() {
             )}
             <span>{issue.isPinned ? 'Pinned' : 'Pin'}</span>
           </button>
+
+          {issue.state === 'OPEN' && (
+            <button
+              type="button"
+              onClick={() =>
+                issue.isHidden ? void unhideIssue(issue.id) : void hideIssue(issue.id)
+              }
+              aria-label={issue.isHidden ? 'Unhide issue' : 'Hide issue locally'}
+              title={
+                issue.isHidden
+                  ? 'Restore issue to board'
+                  : 'Hide locally (does not close on GitHub)'
+              }
+              className={[
+                'inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[13px] ui-transition-colors',
+                issue.isHidden
+                  ? 'bg-[var(--bg-surface-active)] text-[var(--accent-hover)] hover:bg-[var(--bg-surface-hover)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]',
+              ].join(' ')}
+            >
+              {issue.isHidden ? (
+                <Eye className="h-3.5 w-3.5" />
+              ) : (
+                <EyeOff className="h-3.5 w-3.5" />
+              )}
+              <span>{issue.isHidden ? 'Unhide' : 'Hide'}</span>
+            </button>
+          )}
 
           <button
             type="button"

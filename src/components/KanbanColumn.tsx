@@ -1,10 +1,11 @@
 import { memo, useMemo } from 'react';
 import { useDroppable } from '@dnd-kit/core';
+import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { Plus } from 'lucide-react';
 import type { BoardColumn, CardDisplayMode, Issue } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
 import { IssueRow } from './IssueRow';
-import { RepoGroupCard } from './RepoGroupCard';
+import { RepoGroupCard, getRepoGroupDragId } from './RepoGroupCard';
 
 export interface KanbanColumnProps {
   column: BoardColumn;
@@ -32,6 +33,7 @@ export const KanbanColumn = memo(function KanbanColumn({
   cardDisplayMode,
 }: KanbanColumnProps) {
   const openCreateModal = useBoardStore((s) => s.openCreateModal);
+  const customGroupOrder = useBoardStore((s) => s.repoGroupOrder[column.id]);
 
   const { isOver, setNodeRef } = useDroppable({
     id: column.id,
@@ -46,7 +48,20 @@ export const KanbanColumn = memo(function KanbanColumn({
       grouped.set(issue.repoFullName, list);
     }
 
+    const orderIndex = new Map<string, number>();
+    if (customGroupOrder) {
+      customGroupOrder.forEach((repo, idx) => orderIndex.set(repo, idx));
+    }
+
     return Array.from(grouped.entries()).sort((a, b) => {
+      const idxA = orderIndex.get(a[0]);
+      const idxB = orderIndex.get(b[0]);
+      if (idxA !== undefined && idxB !== undefined) {
+        return idxA - idxB;
+      }
+      if (idxA !== undefined) return -1;
+      if (idxB !== undefined) return 1;
+
       const latestA = a[1].reduce(
         (max, item) => (item.updatedAt > max ? item.updatedAt : max),
         '',
@@ -57,7 +72,12 @@ export const KanbanColumn = memo(function KanbanColumn({
       );
       return latestB.localeCompare(latestA);
     });
-  }, [issues]);
+  }, [issues, customGroupOrder]);
+
+  const sortableGroupIds = useMemo(
+    () => repoGroups.map(([repoFullName]) => getRepoGroupDragId(column.id, repoFullName)),
+    [column.id, repoGroups],
+  );
 
   const indicatorColor = getColumnIndicatorColor(column.name);
 
@@ -100,7 +120,7 @@ export const KanbanColumn = memo(function KanbanColumn({
       </header>
 
       {/* Column Cards Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
+      <div className="min-h-0 flex-1 overflow-y-auto p-3">
         {issues.length === 0 ? (
           <div
             className={[
@@ -113,18 +133,20 @@ export const KanbanColumn = memo(function KanbanColumn({
             {isOver ? `Drop to move into ${column.name}` : 'No issues in this column'}
           </div>
         ) : cardDisplayMode === 'grouped' ? (
-          <div className="space-y-2.5">
-            {repoGroups.map(([repoFullName, repoIssues]) => (
-              <RepoGroupCard
-                key={repoFullName}
-                columnId={column.id}
-                repoFullName={repoFullName}
-                issues={repoIssues}
-              />
-            ))}
-          </div>
+          <SortableContext items={sortableGroupIds} strategy={verticalListSortingStrategy}>
+            <div className="space-y-3">
+              {repoGroups.map(([repoFullName, repoIssues]) => (
+                <RepoGroupCard
+                  key={repoFullName}
+                  columnId={column.id}
+                  repoFullName={repoFullName}
+                  issues={repoIssues}
+                />
+              ))}
+            </div>
+          </SortableContext>
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             {issues.map((issue) => (
               <IssueRow key={issue.id} issue={issue} mode="flat" />
             ))}

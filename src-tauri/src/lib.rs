@@ -71,6 +71,9 @@ pub fn run() {
             commands::issues::move_issue_column,
             commands::issues::pin_issue,
             commands::issues::unpin_issue,
+            commands::issues::hide_issue,
+            commands::issues::unhide_issue,
+            commands::issues::mark_issue_comments_read,
             commands::issues::create_issue,
             commands::issues::update_issue,
             commands::issues::add_issue_comment,
@@ -78,6 +81,7 @@ pub fn run() {
             commands::issues::upload_issue_image,
             commands::board::trigger_manual_sync,
             commands::board::get_recently_closed_issues,
+            commands::board::get_hidden_issues,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Kanbit Tauri application");

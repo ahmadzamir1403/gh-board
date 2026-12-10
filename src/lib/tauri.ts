@@ -118,6 +118,9 @@ function filterMockIssuesExcludingQuickView(
   const query = filter.search.trim().toLowerCase();
 
   return issues.filter((issue) => {
+    if (issue.isHidden) {
+      return false;
+    }
     if (!filter.includeClosed && issue.state === 'CLOSED') {
       return false;
     }
@@ -186,7 +189,13 @@ function cloneSnapshot(filter: BoardFilter): BoardSnapshot {
     })),
     repositories: mockSnapshot.repositories.map((r) => ({ ...r })),
     projects: mockSnapshot.projects.map((p) => ({ ...p })),
-    pinnedIssueIds: [...mockSnapshot.pinnedIssueIds],
+    pinnedIssueIds: mockSnapshot.pinnedIssueIds.filter((id) => {
+      const found = mockSnapshot.issues.find((i) => i.id === id);
+      return found ? !found.isHidden : true;
+    }),
+    hiddenIssueCount: mockSnapshot.issues.filter(
+      (i) => i.state === 'OPEN' && Boolean(i.isHidden),
+    ).length,
     syncConfig: {
       ...mockSnapshot.syncConfig,
       trackedRepoIds: [...mockSnapshot.syncConfig.trackedRepoIds],
@@ -380,6 +389,45 @@ export async function unpinIssue(issueId: string): Promise<void> {
   mockSnapshot.pinnedIssueIds = mockSnapshot.pinnedIssueIds.filter((id) => id !== issueId);
   mockSnapshot.issues = mockSnapshot.issues.map((i) =>
     i.id === issueId ? { ...i, isPinned: false } : i,
+  );
+  emitMockBoardUpdated();
+}
+
+export async function hideIssue(issueId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('hide_issue', { issueId });
+  }
+  mockSnapshot.issues = mockSnapshot.issues.map((i) =>
+    i.id === issueId ? { ...i, isHidden: true } : i,
+  );
+  emitMockBoardUpdated();
+}
+
+export async function unhideIssue(issueId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('unhide_issue', { issueId });
+  }
+  mockSnapshot.issues = mockSnapshot.issues.map((i) =>
+    i.id === issueId ? { ...i, isHidden: false } : i,
+  );
+  emitMockBoardUpdated();
+}
+
+export async function getHiddenIssues(): Promise<Issue[]> {
+  if (isTauriRuntime()) {
+    return invoke<Issue[]>('get_hidden_issues');
+  }
+  return mockSnapshot.issues
+    .filter((i) => i.state === 'OPEN' && Boolean(i.isHidden))
+    .map((i) => ({ ...i }));
+}
+
+export async function markIssueCommentsRead(issueId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('mark_issue_comments_read', { issueId });
+  }
+  mockSnapshot.issues = mockSnapshot.issues.map((i) =>
+    i.id === issueId ? { ...i, newCommentsCount: 0, hasNewComments: false } : i,
   );
   emitMockBoardUpdated();
 }
