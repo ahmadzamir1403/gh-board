@@ -83,16 +83,27 @@ jobs:
 
       - name: Build Tauri v2 Universal macOS app & DMG
         env:
-          # Ad-hoc sign ("-") by default so lipo'd Apple Silicon universal bundles have a valid signature
-          # and are not rejected as "damaged". If Apple Developer ID secrets are configured, Tauri
-          # automatically signs and notarizes instead.
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: npm run tauri build -- --target universal-apple-darwin
+          SIGN_CERT: ${{ secrets.APPLE_CERTIFICATE }}
+          SIGN_CERT_PW: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          NOTARY_APPLE_ID: ${{ secrets.APPLE_ID }}
+          NOTARY_APPLE_PW: ${{ secrets.APPLE_PASSWORD }}
+          NOTARY_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # Only export APPLE_* vars when actually configured; Tauri v2 checks var presence
+          # and tries to `security import` even an empty APPLE_CERTIFICATE="".
+          if [ -n "$SIGN_CERT" ]; then
+            export APPLE_CERTIFICATE="$SIGN_CERT"
+            export APPLE_CERTIFICATE_PASSWORD="$SIGN_CERT_PW"
+            export APPLE_SIGNING_IDENTITY="$SIGN_IDENTITY"
+            [ -n "$NOTARY_APPLE_ID" ] && export APPLE_ID="$NOTARY_APPLE_ID"
+            [ -n "$NOTARY_APPLE_PW" ] && export APPLE_PASSWORD="$NOTARY_APPLE_PW"
+            [ -n "$NOTARY_TEAM_ID" ] && export APPLE_TEAM_ID="$NOTARY_TEAM_ID"
+          else
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            export APPLE_SIGNING_IDENTITY="-"
+          fi
+          npm run tauri build -- --target universal-apple-darwin
 
       - name: Verify macOS bundle signature & stage assets
         run: |
